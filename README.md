@@ -8,7 +8,7 @@ SVG Studio brings editable vector artwork, procedural brushes, color exploration
 
 [O‘zbekcha](README.uz.md) · [Architecture](docs/architecture.md) · [Compatibility](docs/compatibility.md) · [AI, MCP & plugins](docs/automation.md) · [Studio UI, fonts & installers](docs/custom-ui.md) · [Motion workflow](docs/motion-workflow.md) · [Roadmap](docs/roadmap.md) · [GNU GPL v3](LICENSE)
 
-> **Development status:** 0.1.0 first public preview candidate; no stable or public preview release has been published as of 2026-12-29. Download only published, QA-gated packages from [GitHub Releases](https://github.com/KBRDevUz/svg-studio/releases). Native GPU drivers, external providers, and full professional-format interoperability still require further QA.
+> **Development status:** [v0.1.0 first public preview](https://github.com/KBRDevUz/svg-studio/releases/tag/v0.1.0) was published on 2026-12-29 with Windows, Linux, both macOS architectures, web, source and SHA-256 checksums. This is a pre-release, not a stable release. Native GPU drivers, external providers, and full professional-format interoperability still require further QA.
 
 ## Who it is for
 

@@ -4,7 +4,7 @@
 
 **Ochiq kodli vektor dizayn, illyustratsiya, animatsiya va ijodiy avtomatlashtirish muhiti.**
 
-SVG Studio KBRDevUz tomonidan yuritiladigan Rust, React, TypeScript va Tauri 2 asosidagi loyiha. Brauzer hamda desktop muharriri umumiy koddan foydalanadi. 0.1.0 — birinchi sinov relizi uchun nomzod. QA va paketlash muvaffaqiyatli tugagandagina [GitHub Releases](https://github.com/KBRDevUz/svg-studio/releases) sahifasida Windows x64, Linux x64, macOS ARM64/x64 va web paketlari e’lon qilinadi. Paketlar developer-imzo/notarizatsiyaga ega emas; barqaror ishlab chiqarish relizi emas.
+SVG Studio KBRDevUz tomonidan yuritiladigan Rust, React, TypeScript va Tauri 2 asosidagi loyiha. Brauzer hamda desktop muharriri umumiy koddan foydalanadi. [v0.1.0](https://github.com/KBRDevUz/svg-studio/releases/tag/v0.1.0) — 2026-12-29 e’lon qilingan birinchi sinov relizi. QA va paketlash muvaffaqiyatli tugagan; Windows x64, Linux x64, macOS ARM64/x64, web va source ZIP yuklash uchun mavjud. Paketlar developer-imzo/notarizatsiyaga ega emas; barqaror ishlab chiqarish relizi emas.
 
 [To‘liq inglizcha README](README.md) · [Yo‘l xaritasi](docs/roadmap.md) · [Format mosligi](docs/compatibility.md) · [AI/MCP/plugin qo‘llanmasi](docs/automation.md) · [Interfeys va Windows](docs/custom-ui.md) · [Motion qo‘llanmasi](docs/motion-workflow.md) · [Arxitektura](docs/architecture.md)
 
@@ -80,4 +80,4 @@ npm run test:e2e -- --workers=2
 cargo test --locked -p svgstudio-document-model -p svgstudio-mcp -p svgstudio-geometry
 ```
 
-[GitHub Actions](https://github.com/KBRDevUz/svg-studio/actions) har bir commit bo‘yicha real natijani ko‘rsatadi. Avtomatik paketlash va Windows silent install/uninstall testi interaktiv installer dizayni, real GPU driver yoki Windows H.264 kodlashni to‘liq sertifikatlamaydi. 2026-12-29 holatiga ommaviy release mavjud emas; [0.1.0 release nomzodi](docs/release-0.1.0.md) va [release gate](docs/roadmap.md)ga qarang.
+[GitHub Actions](https://github.com/KBRDevUz/svg-studio/actions) har bir commit bo‘yicha real natijani ko‘rsatadi. Avtomatik paketlash va Windows silent install/uninstall testi interaktiv installer dizayni, real GPU driver yoki Windows H.264 kodlashni to‘liq sertifikatlamaydi. [0.1.0 sinov relizi](https://github.com/KBRDevUz/svg-studio/releases/tag/v0.1.0), [release izohlari](docs/release-0.1.0.md) va [release gate](docs/roadmap.md)ga qarang.

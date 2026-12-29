@@ -1,6 +1,6 @@
 # SVG Studio v0.1.0 — first public preview
 
-SVG Studio is an open-source vector design, illustration, raster paint, motion and creative automation editor. These notes describe the 0.1.0 preview candidate and the packages intended for publication after the release gate. A merge or CI artifact is not itself a public release.
+SVG Studio is an open-source vector design, illustration, raster paint, motion and creative automation editor. The [v0.1.0 public preview](https://github.com/KBRDevUz/svg-studio/releases/tag/v0.1.0) was published on 2026-12-29. The release tag and source archive are fixed at the verified release commit; later documentation changes on main do not change the published packages.
 
 ## Downloads
 
@@ -8,7 +8,7 @@ SVG Studio is an open-source vector design, illustration, raster paint, motion a
 - **Linux x64:** .deb, .rpm or .AppImage (built on Ubuntu 22.04). AppImage may require FUSE.
 - **macOS:** select Apple Silicon (arm64) or Intel (x64) DMG.
 - **Web:** extract the ZIP and serve the directory using a local HTTP server (for example, `python3 -m http.server 8000`); open localhost:8000. Do not open index.html via file://.
-- When published through [GitHub Releases](https://github.com/KBRDevUz/svg-studio/releases), verify packages with SHA256SUMS.txt. The release workflow assembles the matching source archive, GPL-3.0-only license and RELEASE-PROVENANCE.json (exact source commit, tested commit and CI run IDs).
+- Download from [GitHub Releases](https://github.com/KBRDevUz/svg-studio/releases/tag/v0.1.0) and verify packages with SHA256SUMS.txt. The release workflow assembles the matching source archive, GPL-3.0-only license and RELEASE-PROVENANCE.json (exact source commit, tested commit and CI run IDs).
 
 ## Highlights
 
