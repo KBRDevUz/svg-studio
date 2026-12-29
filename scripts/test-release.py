@@ -91,6 +91,11 @@ class ReleaseTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Expected one nonempty macos-arm64", result.stderr)
 
+    def test_publish_allows_reused_ci_but_requires_verified_assembly(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        publish = workflow.split("\n  publish:\n", 1)[1]
+        self.assertIn("if: always() && needs.authorize.result == 'success' && needs.assemble.result == 'success'", publish)
+        self.assertIn("needs: [authorize, assemble]", publish)
     def test_reuse_requires_exact_source_success_and_all_artifacts(self):
         sha = "a" * 40
         repo = "KBRDevUz/svg-studio"

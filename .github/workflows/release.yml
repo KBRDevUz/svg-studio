@@ -133,6 +133,9 @@ jobs:
 
   publish:
     needs: [authorize, assemble]
+    # A successful reused CI intentionally skips the fresh QA job. The default
+    # success() would propagate that transitive skip and never publish.
+    if: always() && needs.authorize.result == 'success' && needs.assemble.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
