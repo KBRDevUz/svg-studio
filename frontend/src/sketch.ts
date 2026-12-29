@@ -1,3 +1,4 @@
+import { applyAlphaMask } from "./alphaMask";
 import { decodeConstraints } from "./sketchConstraints";
 import { validateRasterStack } from "./rasterStack";
 import { materializeComponent, linkImportedInstance } from "./components";
@@ -454,13 +455,13 @@ export function importSketch(
     overrides: Map<string, unknown> = new Map(),
   ) {
     let mask: MultiPolygon | undefined;
-    let maskAlpha = 1;
+    let alphaSource: Shape | undefined;
     for (const value of values) {
       const l = rec(value),
         name = str(l.name, "Layer");
       if (l.shouldBreakMaskChain === true) {
         mask = undefined;
-        maskAlpha = 1;
+        alphaSource = undefined;
       }
       const start = board.objects.length;
       walk(
@@ -477,45 +478,47 @@ export function importSketch(
         for (let i = start; i < board.objects.length; i++)
           try {
             board.objects[i] = clipToRegion(board.objects[i], mask);
-            if (maskAlpha !== 1) board.objects[i].opacity *= maskAlpha;
           } catch (e) {
             note("partial", name, "Outline clipping failed: " + String(e));
           }
       }
+      if (alphaSource)
+        for (let i = start; i < board.objects.length; i++)
+          try {
+            board.objects[i] = applyAlphaMask(
+              board.objects[i],
+              alphaSource,
+              parentOpacity > 0 ? alphaSource.opacity / parentOpacity : 0,
+            );
+          } catch (e) {
+            note("partial", name, "Alpha mask not converted: " + String(e));
+          }
       if (l.hasClippingMask === true) {
         const leaves = board.objects.slice(start);
-        maskAlpha = 1;
+        alphaSource = undefined;
         const alpha = num(l.clippingMaskMode) !== 0;
         if (alpha) {
-          const source = leaves[0];
-          if (
-            leaves.length !== 1 ||
-            !source ||
-            source.hidden ||
-            source.kind === "image" ||
-            source.kind === "text" ||
-            source.fill.kind !== "solid" ||
-            source.fill.color === "none" ||
-            (source.stroke !== "none" && source.strokeWidth > 0) ||
-            source.appearance?.blur ||
-            source.appearance?.shadow
-          ) {
+          mask = undefined;
+          if (leaves.length === 1 && !leaves[0].hidden)
+            try {
+              applyAlphaMask(leaves[0], leaves[0]);
+              alphaSource = leaves[0];
+              board.objects[start] = { ...leaves[0], hidden: true };
+              note(
+                "info",
+                name,
+                "Alpha mask coverage preserved as editable snapshot; source retained hidden.",
+              );
+            } catch (e) {
+              note("partial", name, "Unsupported alpha mask: " + String(e));
+            }
+          else
             note(
               "partial",
               name,
-              "Variable-alpha/complex mask not supported; mask chain left unclipped.",
+              "Complex or invisible alpha mask not converted.",
             );
-            mask = undefined;
-            continue;
-          }
-          // Parent/group opacity has already been applied to both leaves; don't
-          // multiply it twice when snapshotting a uniform-alpha mask.
-          maskAlpha = clamp(
-            (parentOpacity > 0 ? source.opacity / parentOpacity : 0) *
-              (source.appearance?.fillOpacity ?? 1),
-            0,
-            1,
-          );
+          continue;
         }
         if (leaves.length === 1 && !leaves[0].hidden) {
           try {
@@ -523,9 +526,7 @@ export function importSketch(
             note(
               "partial",
               name,
-              alpha
-                ? "Uniform alpha mask retained as outline geometry and multiplied opacity; live mask linkage is not retained."
-                : "Outline mask retained as editable source and per-layer clipped geometry; live mask linkage is not retained.",
+              "Outline mask retained as editable source and per-layer clipped geometry; live mask linkage is not retained.",
             );
           } catch (e) {
             mask = undefined;
@@ -953,6 +954,12 @@ export function importSketch(
         return;
       }
     } else if (cls === "text") {
+      if (layer.automaticallyDrawOnUnderlyingPath === true)
+        note(
+          "partial",
+          name,
+          "Native Sketch underlying-path text imported as editable plain text.",
+        );
       s = shape(
         "text",
         center.x - effectiveW / 2,
@@ -963,10 +970,10 @@ export function importSketch(
       const a = rec(layer.attributedString),
         first = rec(arr(a.attributes)[0]),
         textStyle = rec(rec(layer.style).textStyle),
-        attrs = {
-          ...rec(textStyle.encodedAttributes),
-          ...rec(first.attributes),
-        },
+        attrs =
+          typeof overrideStyle === "string" && styles.has(overrideStyle)
+            ? { ...rec(first.attributes), ...rec(textStyle.encodedAttributes) }
+            : { ...rec(textStyle.encodedAttributes), ...rec(first.attributes) },
         font = rec(rec(attrs.MSAttributedStringFontAttribute).attributes),
         paragraph = rec(attrs.paragraphStyle);
       s.text = str(overrides.get(lid + "_stringValue"), str(a.string, ""));
@@ -1021,7 +1028,10 @@ export function importSketch(
           1,
         ),
       };
-      if (arr(a.attributes).length > 1) {
+      if (
+        arr(a.attributes).length > 1 &&
+        !(typeof overrideStyle === "string" && styles.has(overrideStyle))
+      ) {
         if (s.text !== str(a.string, ""))
           note(
             "partial",

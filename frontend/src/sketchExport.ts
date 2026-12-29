@@ -1,3 +1,4 @@
+import { maskSourceShape } from "./alphaMask";
 import { encodeConstraints } from "./sketchConstraints";
 import { materializeComponent } from "./components";
 import { zipSync, strToU8 } from "fflate";
@@ -374,6 +375,34 @@ export function exportSketch(doc: Document): SketchExport {
   }
   function encodeShape(s: Shape, ox: number, oy: number): J | null {
     if (++generated > 10000) throw Error("Sketch export layer budget exceeded");
+    if (s.alphaMasks?.length) {
+      const [m, ...rest] = s.alphaMasks;
+      const source = maskSourceShape(s, m);
+      if (!source) {
+        note(
+          "partial",
+          s.name,
+          "Sheared alpha mask cannot be represented by a native Sketch layer; keep the native project.",
+        );
+        return encodeShape({ ...s, alphaMasks: rest }, ox, oy);
+      }
+      const b = bounds(s),
+        x = b.left,
+        y = b.top,
+        w = Math.max(1, b.right - x),
+        h = Math.max(1, b.bottom - y);
+      const mask = encodeShape(source, x, y),
+        art = encodeShape({ ...s, alphaMasks: rest }, x, y);
+      if (!mask || !art) return art;
+      Object.assign(mask, { hasClippingMask: true, clippingMaskMode: 1 });
+      report.imported--;
+      note("info", s.name, "Native Sketch alpha mask layer exported.");
+      return {
+        ...base("group", s.name + " · Alpha masked", x - ox, y - oy, w, h),
+        ...groupBase(),
+        layers: [mask, art],
+      };
+    }
     if (s.clipRegions !== undefined) {
       if (!s.clipRegions.length) {
         note("partial", s.name, "Empty outline clip exported as hidden layer.");
@@ -440,6 +469,12 @@ export function exportSketch(doc: Document): SketchExport {
       );
     let layer: J;
     if (s.kind === "text") {
+      if (s.textPath)
+        note(
+          "partial",
+          s.name,
+          "Text-on-path exported as ordinary editable text; Sketch native path typography is not mapped.",
+        );
       const t = s.typography ?? defaultTypography,
         family =
           t.family === "sans-serif"
@@ -713,7 +748,11 @@ export function exportSketch(doc: Document): SketchExport {
         if (v.constraints?.[node.id])
           layer.resizingConstraint = encodeConstraints(v.constraints[node.id]);
         nodes.set(node.id, layer.do_objectID);
-        if (layer._class === "group" || layer._class === "shapeGroup")
+        if (
+          layer._class === "group" ||
+          layer._class === "shapeGroup" ||
+          node.textPath
+        )
           compatible = false;
         layers.push(layer);
       }
@@ -811,13 +850,13 @@ export function exportSketch(doc: Document): SketchExport {
       "points",
       "closed",
       "d",
-      "fontSize",
       "regions",
       "clipRegions",
+      "alphaMasks",
       "brush",
       "rasterStack",
-      "typography",
       "textRuns",
+      "textPath",
     ] as const;
     for (let i = 0; i < leaves.length; i++) {
       const s = leaves[i],
@@ -838,22 +877,40 @@ export function exportSketch(doc: Document): SketchExport {
         "appearance",
         "evenOdd",
         "sketchStyle",
+        "fontSize",
+        "typography",
       ] as const;
       if (styleKeys.some((k) => !equal(s[k], n[k]))) {
-        // Style identity and artwork styling can be mapped, but flips are transform
-        // properties and text styles also carry attributed text metrics.
         if (
-          s.kind === "text" ||
           !s.sketchStyle ||
           !!s.appearance?.flipX !== !!n.appearance?.flipX ||
           !!s.appearance?.flipY !== !!n.appearance?.flipY
         )
           return null;
-        overrideValues.push({
-          _class: "overrideValue",
-          overrideName: node + "_layerStyle",
-          value: registerStyle(s, styling(s)),
-        });
+        if (s.kind === "text") {
+          if (
+            s.textRuns?.length ||
+            n.textRuns?.length ||
+            s.textPath ||
+            n.textPath ||
+            s.fill.kind !== "solid"
+          )
+            return null;
+          const encoded = encodeShape(s, 0, 0);
+          if (!encoded?.sharedStyleID) return null;
+          report.imported--;
+          overrideValues.push({
+            _class: "overrideValue",
+            overrideName: node + "_textStyle",
+            value: encoded.sharedStyleID,
+          });
+        } else {
+          overrideValues.push({
+            _class: "overrideValue",
+            overrideName: node + "_layerStyle",
+            value: registerStyle(s, styling(s)),
+          });
+        }
       }
       if (s.imageData !== n.imageData) {
         if (

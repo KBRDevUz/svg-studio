@@ -19,9 +19,11 @@ import {
   extractPalette,
   mix,
 } from "./color";
-import { Shape, validColor } from "./model";
+import { IccProofPanel } from "./IccProofPanel";
+import { Document, Shape, validColor } from "./model";
 import { download } from "./format";
 export function ColorStudio({
+  doc,
   color,
   setColor,
   objects,
@@ -32,6 +34,7 @@ export function ColorStudio({
   close,
   notify,
 }: {
+  doc: Document;
   color: string;
   setColor: (v: string) => void;
   objects: Shape[];
@@ -157,6 +160,7 @@ export function ColorStudio({
             />
           </label>
         ))}
+        <IccProofPanel doc={doc} color={color} notify={notify} />
         <div className="studio-buttons">
           <button className="sub-button" onClick={() => apply(color, "fill")}>
             Apply fill

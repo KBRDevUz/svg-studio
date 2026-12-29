@@ -1,3 +1,4 @@
+import { imageDimensions } from "./bitmapCache";
 import { Shape, shape, solid } from "./model";
 export function imageMime(bytes: Uint8Array): string | null {
   if (bytes.length < 12) return null;
@@ -33,6 +34,11 @@ export async function imageObject(
 ): Promise<Shape> {
   if (file.size > 4_000_000) throw Error("Image exceeds 4 MB");
   const data = bytesDataUrl(new Uint8Array(await file.arrayBuffer()));
+  const dim = imageDimensions(data);
+  if (!dim || dim.w < 1 || dim.h < 1 || dim.w * dim.h > 16_777_216)
+    throw Error(
+      "Image exceeds 16 megapixel decode budget or has invalid dimensions",
+    );
   const bitmap = await createImageBitmap(file);
   try {
     const scale = Math.min(1, maxW / bitmap.width, maxH / bitmap.height);

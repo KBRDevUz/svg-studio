@@ -463,6 +463,7 @@ export class GpuRenderer {
     const a = s.appearance;
     if (
       s.clipRegions !== undefined ||
+      s.alphaMasks?.length ||
       a?.shadow ||
       a?.blur ||
       a?.dash?.length ||
@@ -492,6 +493,7 @@ export class GpuRenderer {
     const a = s.appearance;
     if (
       s.clipRegions !== undefined ||
+      s.alphaMasks?.length ||
       a?.shadow ||
       a?.blur ||
       a?.dash?.length ||
@@ -618,6 +620,7 @@ export class GpuRenderer {
                 s.kind === "image" &&
                 s.imageData &&
                 s.clipRegions === undefined &&
+                !s.alphaMasks?.length &&
                 !s.appearance?.shadow &&
                 !s.appearance?.blur,
             )

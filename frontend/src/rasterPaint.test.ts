@@ -237,3 +237,37 @@ it("simulates wet pigment diffusion, drying and material-aware history", () => {
   s.redo();
   expect(s.materialData()).toEqual(wet);
 });
+
+it("uses conservative tilted wet transport with deterministic paper granulation and material undo", () => {
+  const s = new RasterSurface(48, 32);
+  s.begin();
+  s.dab(
+    { x: 24, y: 16 },
+    { ...brush, tool: "watercolor", size: 10, water: 1, pigmentLoad: 0.9 },
+  );
+  s.commit();
+  const before = s.materialData()!;
+  const center = (m: Uint8Array) => {
+    let x = 0,
+      total = 0;
+    for (let y = 0; y < 32; y++)
+      for (let i = 0; i < 48; i++) {
+        const v = m[(y * 48 + i) * 2];
+        x += i * v;
+        total += v;
+      }
+    return { x: x / total, total };
+  };
+  s.begin();
+  s.advanceWet(8, 0, 0.65, { tiltX: 1, granulation: 0.4, paperAbsorption: 0 });
+  s.commit();
+  const after = s.materialData()!;
+  expect(center(after).x).toBeGreaterThan(center(before).x + 0.05);
+  expect(
+    Math.abs(center(after).total - center(before).total) / center(before).total,
+  ).toBeLessThan(0.12);
+  s.undo();
+  expect(s.materialData()).toEqual(before);
+  s.redo();
+  expect(s.materialData()).toEqual(after);
+});

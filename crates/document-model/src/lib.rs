@@ -165,6 +165,37 @@ pub struct RasterStackData {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct AlphaMask {
+    pub matrix: [f64; 6],
+    pub width: f64,
+    pub height: f64,
+    pub opacity: f64,
+    #[serde(flatten)]
+    pub content: AlphaContent,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum AlphaContent {
+    Path {
+        path: String,
+        fill: Paint,
+        #[serde(rename = "evenOdd")]
+        even_odd: bool,
+    },
+    Image {
+        #[serde(rename = "imageData")]
+        image_data: String,
+    },
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextPath {
+    pub d: String,
+    pub offset: f64,
+    pub reverse: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct Object {
     pub id: String,
     pub name: String,
@@ -191,6 +222,8 @@ pub struct Object {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip_regions: Option<Vec<Vec<Vec<[f64; 2]>>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_masks: Option<Vec<AlphaMask>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_path: Option<Vec<GroupRef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub even_odd: Option<bool>,
@@ -206,6 +239,8 @@ pub struct Object {
     pub typography: Option<Typography>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_runs: Option<Vec<TextRun>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_path: Option<TextPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sketch_style: Option<SketchStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -524,6 +559,26 @@ fn raster_stack_valid(r: &RasterStackData) -> bool {
     }
     ids.contains(&r.active_layer)
 }
+fn embedded_image_valid(data: &str) -> bool {
+    data.len() <= 5_400_000
+        && [
+            "data:image/png;base64,",
+            "data:image/jpeg;base64,",
+            "data:image/webp;base64,",
+            "data:image/gif;base64,",
+        ]
+        .iter()
+        .any(|prefix| {
+            data.strip_prefix(prefix).is_some_and(|body| {
+                let text = body.trim_end_matches('=');
+                !text.is_empty()
+                    && body.len() - text.len() <= 2
+                    && text
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+            })
+        })
+}
 fn color(c: &str) -> bool {
     c == "none"
         || (matches!(c.len(), 4 | 7)
@@ -672,6 +727,7 @@ impl Document {
                         "fontSize",
                         "regions",
                         "clipRegions",
+                        "alphaMasks",
                         "evenOdd",
                         "brush",
                         "imageData",
@@ -679,6 +735,7 @@ impl Document {
                         "appearance",
                         "typography",
                         "textRuns",
+                        "textPath",
                         "sketchStyle",
                     ];
                     if [&c.component_id, &c.variant_id, &c.instance_id, &c.node_id]
@@ -845,6 +902,47 @@ impl Document {
                     .is_some_and(|r| s.kind != Kind::Image || !raster_stack_valid(r))
                 {
                     return Err("Invalid raster layer stack".into());
+                }
+                if s.alpha_masks.as_ref().is_some_and(|masks| {
+                    masks.len() > 4
+                        || masks.iter().any(|m| {
+                            let [a, b, c, d, _, _] = m.matrix;
+                            !valid_num(m.width)
+                                || m.width < 1.0
+                                || !valid_num(m.height)
+                                || m.height < 1.0
+                                || !opacity(m.opacity)
+                                || !m.matrix.iter().all(|v| valid_num(*v))
+                                || (a * d - b * c).abs() <= 1e-14
+                                || match &m.content {
+                                    AlphaContent::Path { path, fill, .. } => {
+                                        path.is_empty()
+                                            || path.len() > 200000
+                                            || !path.bytes().all(|b| {
+                                                b.is_ascii_digit()
+                                                    || b"+-.eE, MmLlHhVvCcSsQqTtAaZz\t\r\n"
+                                                        .contains(&b)
+                                            })
+                                            || !validate_paint(fill)
+                                    }
+                                    AlphaContent::Image { image_data } => {
+                                        !embedded_image_valid(image_data)
+                                    }
+                                }
+                        })
+                }) {
+                    return Err("Invalid alpha mask".into());
+                }
+                if s.text_path.as_ref().is_some_and(|p| {
+                    s.kind != Kind::Text
+                        || p.d.is_empty()
+                        || p.d.len() > 200000
+                        || !opacity(p.offset)
+                        || !p.d.bytes().all(|b| {
+                            b.is_ascii_digit() || b"+-.eE, MmLlHhVvCcSsQqTtAaZz\t\r\n".contains(&b)
+                        })
+                }) {
+                    return Err("Invalid text path".into());
                 }
                 if s.brush.as_ref().is_some_and(|b| !brush_valid(b)) {
                     return Err("Invalid brush stroke".into());
@@ -1054,6 +1152,15 @@ mod tests {
         let mut bad = stack.clone();
         bad.layers.push(bad.layers[0].clone());
         assert!(!raster_stack_valid(&bad));
+    }
+    #[test]
+    fn alpha_and_text_path_native_validation() {
+        let mut source:serde_json::Value=serde_json::from_str(r##"{"version":1,"id":"doc","name":"Fixture","boards":[{"id":"b","name":"Board","width":400,"height":300,"objects":[{"id":"t","name":"Text","kind":"text","x":0,"y":0,"w":200,"h":100,"rotation":0,"opacity":1,"fill":{"kind":"solid","color":"#ff0000"},"stroke":"none","strokeWidth":0,"hidden":false,"locked":false,"radius":0,"points":[],"closed":false,"d":"","text":"Hello","fontSize":20,"textPath":{"d":"M0 0 L1 1","offset":0.2,"reverse":false},"alphaMasks":[{"kind":"path","matrix":[1,0,0,1,0,0],"width":200,"height":100,"opacity":0.8,"path":"M0 0 L200 0 L200 100 Z","fill":{"kind":"solid","color":"#ffffff"},"evenOdd":false}]}]}],"activeBoard":"b","duration":5,"fps":30,"tracks":[]}"##).unwrap();
+        let doc = Document::from_json(&source.to_string()).unwrap();
+        assert_eq!(doc, Document::from_json(&doc.to_json().unwrap()).unwrap());
+        source["boards"][0]["objects"][0]["alphaMasks"][0]["matrix"] =
+            serde_json::json!([0, 0, 0, 0, 0, 0]);
+        assert!(Document::from_json(&source.to_string()).is_err());
     }
     #[test]
     fn rich_ranges_and_clipping_round_trip() {

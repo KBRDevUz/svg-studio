@@ -1,3 +1,4 @@
+import { parseSvgPath } from "./svgPath";
 import { validateRasterStack, type RasterStackData } from "./rasterStack";
 import { ease, easings, type Easing, type Bezier } from "./easing";
 import { isBrushStroke, type BrushStroke } from "./brushTypes";
@@ -88,6 +89,15 @@ export type Paint =
       angle: number;
       geometry?: GradientGeometry;
     };
+export type AlphaMask = {
+  matrix: [number, number, number, number, number, number];
+  width: number;
+  height: number;
+  opacity: number;
+} & (
+  | { kind: "path"; path: string; fill: Paint; evenOdd: boolean }
+  | { kind: "image"; imageData: string }
+);
 export type Kind =
   | "rect"
   | "ellipse"
@@ -118,6 +128,7 @@ export const componentOverrideKeys = [
   "fontSize",
   "regions",
   "clipRegions",
+  "alphaMasks",
   "evenOdd",
   "brush",
   "imageData",
@@ -125,6 +136,7 @@ export const componentOverrideKeys = [
   "appearance",
   "typography",
   "textRuns",
+  "textPath",
   "sketchStyle",
 ] as const;
 export type ComponentOverride = (typeof componentOverrideKeys)[number];
@@ -187,6 +199,7 @@ export type Shape = {
   fontSize: number;
   regions?: [number, number][][][];
   clipRegions?: [number, number][][][];
+  alphaMasks?: AlphaMask[];
   groupPath?: { id: string; name: string }[];
   evenOdd?: boolean;
   brush?: BrushStroke;
@@ -195,6 +208,7 @@ export type Shape = {
   appearance?: Appearance;
   typography?: Typography;
   textRuns?: TextRun[];
+  textPath?: { d: string; offset: number; reverse: boolean };
   sketchStyle?: { id: string; name: string };
   component?: ComponentLink;
 };
@@ -435,6 +449,76 @@ const kinds = [
   "text",
   "image",
 ];
+export function validPaint(f: unknown): f is Paint {
+  return !(
+    !record(f) ||
+    !(
+      (f.kind === "solid" && validColor(f.color)) ||
+      (["linear", "radial"].includes(String(f.kind)) &&
+        num(f.angle) &&
+        (f.geometry === undefined ||
+          (record(f.geometry) &&
+            [f.geometry.from, f.geometry.to].every(
+              (p) =>
+                Array.isArray(p) &&
+                p.length === 2 &&
+                p.every((v) => num(v) && Math.abs(v) <= 100),
+            ))) &&
+        Array.isArray(f.stops) &&
+        f.stops.length >= 2 &&
+        f.stops.length <= 32 &&
+        f.stops.every(
+          (t) =>
+            record(t) &&
+            num(t.offset) &&
+            t.offset >= 0 &&
+            t.offset <= 1 &&
+            validColor(t.color) &&
+            t.color !== "none" &&
+            (t.opacity === undefined || unit(t.opacity)),
+        ))
+    )
+  );
+}
+function validLocalPath(d: string, single = false) {
+  try {
+    const p = parseSvgPath(d);
+    return (
+      p.length > 0 &&
+      (!single || p.length === 1) &&
+      p.every((v) => v.points.length >= (single ? 2 : 1))
+    );
+  } catch {
+    return false;
+  }
+}
+function validMask(m: unknown): m is AlphaMask {
+  return (
+    record(m) &&
+    num(m.width) &&
+    m.width >= 1 &&
+    num(m.height) &&
+    m.height >= 1 &&
+    unit(m.opacity) &&
+    Array.isArray(m.matrix) &&
+    m.matrix.length === 6 &&
+    m.matrix.every(num) &&
+    Math.abs(m.matrix[0] * m.matrix[3] - m.matrix[1] * m.matrix[2]) > 1e-14 &&
+    ((m.kind === "path" &&
+      typeof m.evenOdd === "boolean" &&
+      str(m.path, 200000) &&
+      m.path.length > 0 &&
+      /^[-+\d.eE,\sMmLlHhVvCcSsQqTtAaZz]*$/.test(m.path) &&
+      validPaint(m.fill) &&
+      validLocalPath(m.path)) ||
+      (m.kind === "image" &&
+        typeof m.imageData === "string" &&
+        m.imageData.length <= 5400000 &&
+        /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(
+          m.imageData,
+        )))
+  );
+}
 export function parseDocument(raw: string): Document {
   if (raw.length > 20_000_000) throw Error("Project size exceeds limit");
   const d: unknown = JSON.parse(raw);
@@ -544,6 +628,27 @@ export function parseDocument(raw: string): Document {
         (s.kind !== "image" || !validateRasterStack(s.rasterStack))
       )
         throw Error("Invalid raster layer stack");
+      if (
+        s.alphaMasks !== undefined &&
+        (!Array.isArray(s.alphaMasks) ||
+          s.alphaMasks.length > 4 ||
+          !s.alphaMasks.every(validMask))
+      )
+        throw Error("Invalid alpha mask");
+      if (s.textPath !== undefined) {
+        const p = s.textPath;
+        if (
+          s.kind !== "text" ||
+          !record(p) ||
+          !str(p.d, 200000) ||
+          !p.d.length ||
+          !/^[-+\d.eE,\sMmLlHhVvCcSsQqTtAaZz]*$/.test(p.d) ||
+          !unit(p.offset) ||
+          typeof p.reverse !== "boolean" ||
+          !validLocalPath(p.d, true)
+        )
+          throw Error("Invalid text path");
+      }
       if (s.brush !== undefined && !isBrushStroke(s.brush))
         throw Error("Invalid brush stroke");
       if (s.evenOdd !== undefined && typeof s.evenOdd !== "boolean")
@@ -690,37 +795,7 @@ export function parseDocument(raw: string): Document {
           end = r.end;
         }
       }
-      const f = s.fill;
-      if (
-        !record(f) ||
-        !(
-          (f.kind === "solid" && validColor(f.color)) ||
-          (["linear", "radial"].includes(String(f.kind)) &&
-            num(f.angle) &&
-            (f.geometry === undefined ||
-              (record(f.geometry) &&
-                [f.geometry.from, f.geometry.to].every(
-                  (p) =>
-                    Array.isArray(p) &&
-                    p.length === 2 &&
-                    p.every((v) => num(v) && Math.abs(v) <= 100),
-                ))) &&
-            Array.isArray(f.stops) &&
-            f.stops.length >= 2 &&
-            f.stops.length <= 32 &&
-            f.stops.every(
-              (t) =>
-                record(t) &&
-                num(t.offset) &&
-                t.offset >= 0 &&
-                t.offset <= 1 &&
-                validColor(t.color) &&
-                t.color !== "none" &&
-                (t.opacity === undefined || unit(t.opacity)),
-            ))
-        )
-      )
-        throw Error("Invalid fill");
+      if (!validPaint(s.fill)) throw Error("Invalid fill");
       ids.add(s.id);
       objects.add(s.id);
     }

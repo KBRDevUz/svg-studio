@@ -1,4 +1,7 @@
-import { richLines, spanMarkup } from "./richText";
+import { scaledTextPath, normalizeTextPath, textPathId } from "./textPath";
+import { alphaMaskMarkup, wrapAlphaMarkup } from "./alphaMask";
+import type { AlphaMask } from "./model";
+import { richLines, spanMarkup, styledSpans } from "./richText";
 import { clipMarkup, clipId, evenOddRegions } from "./clipping";
 import { parseSvgPath } from "./svgPath";
 import { flattenPath } from "./curveMath";
@@ -85,11 +88,24 @@ export function svgMarkup(d: Document, selected?: string[]) {
     b.height +
     '"><defs>' +
     objects
-      .map((s) => gradientMarkup(s) + effectsMarkup(s) + clipMarkup(s))
+      .map(
+        (s) =>
+          gradientMarkup(s) +
+          effectsMarkup(s) +
+          clipMarkup(s) +
+          alphaMaskMarkup(s) +
+          (s.textPath
+            ? `<path id="${textPathId(s.id)}" d="${esc(scaledTextPath(s))}"/>`
+            : ""),
+      )
       .join("") +
     "</defs>" +
     (b.background
-      ? '<rect width="100%" height="100%" fill="' +
+      ? '<rect data-board-background="true" width="' +
+        b.width +
+        '" height="' +
+        b.height +
+        '" fill="' +
         esc(b.background) +
         '" opacity="' +
         (b.backgroundOpacity ?? 1) +
@@ -178,31 +194,44 @@ export function svgMarkup(d: Document, selected?: string[]) {
               '" text-decoration="' +
               t.decoration +
               '">' +
-              (s.textRuns?.length
-                ? richLines(s)
-                    .map(
-                      (line, i) =>
-                        '<tspan x="' +
-                        t.x +
-                        '" y="' +
-                        (s.fontSize + i * s.fontSize * t.lineHeight) +
-                        '">' +
-                        line.map(spanMarkup).join("") +
-                        "</tspan>",
-                    )
-                    .join("")
-                : t.lines
-                    .map(
-                      (line, i) =>
-                        '<tspan x="' +
-                        t.x +
-                        '" y="' +
-                        (s.fontSize + i * s.fontSize * t.lineHeight) +
-                        '">' +
-                        esc(line) +
-                        "</tspan>",
-                    )
-                    .join("")) +
+              (s.textPath
+                ? `<textPath href="#${textPathId(s.id)}" startOffset="${s.textPath.offset * 100}%">${
+                    s.textRuns?.length
+                      ? styledSpans(s)
+                          .map((r) =>
+                            spanMarkup({
+                              ...r,
+                              text: r.text.replace(/\r?\n/g, " "),
+                            }),
+                          )
+                          .join("")
+                      : esc(s.text.replace(/\r?\n/g, " "))
+                  }</textPath>`
+                : s.textRuns?.length
+                  ? richLines(s)
+                      .map(
+                        (line, i) =>
+                          '<tspan x="' +
+                          t.x +
+                          '" y="' +
+                          (s.fontSize + i * s.fontSize * t.lineHeight) +
+                          '">' +
+                          line.map(spanMarkup).join("") +
+                          "</tspan>",
+                      )
+                      .join("")
+                  : t.lines
+                      .map(
+                        (line, i) =>
+                          '<tspan x="' +
+                          t.x +
+                          '" y="' +
+                          (s.fontSize + i * s.fontSize * t.lineHeight) +
+                          '">' +
+                          esc(line) +
+                          "</tspan>",
+                      )
+                      .join("")) +
               "</text>";
             break;
           }
@@ -225,12 +254,28 @@ export function svgMarkup(d: Document, selected?: string[]) {
           '" opacity="' +
           s.opacity +
           '"' +
-          appearanceMarkup(s) +
+          appearanceMarkup(
+            s.alphaMasks?.length
+              ? {
+                  ...s,
+                  appearance: {
+                    ...s.appearance,
+                    blur: undefined,
+                    shadow: undefined,
+                  },
+                }
+              : s,
+          ) +
           (s.clipRegions !== undefined
             ? ' clip-path="url(#' + clipId(s.id) + ')"'
             : "") +
           " >" +
-          inner +
+          wrapAlphaMarkup(
+            s,
+            s.alphaMasks?.length && (s.appearance?.blur || s.appearance?.shadow)
+              ? `<g filter="url(#effect-${s.id.replace(/[^a-zA-Z0-9_-]/g, "_")})">${inner}</g>`
+              : inner,
+          ) +
           "</g>"
         );
       })
@@ -315,6 +360,9 @@ export function importSvg(raw: string): {
   const gradients = new Map<string, Paint>();
   const filters = new Map<string, Appearance>();
   const clips = new Map<string, Point[][]>();
+  const rawMasks: Element[] = [];
+  const textPaths = new Map<string, string>();
+  const masks = new Map<string, { mask: AlphaMask; matrix: number[] }>();
   const allowed = (el: Element, attrs: string[]) => {
     if (el.namespaceURI !== "http://www.w3.org/2000/svg")
       throw Error("Foreign SVG elements are not supported");
@@ -329,6 +377,20 @@ export function importSvg(raw: string): {
   )) {
     allowed(defs, []);
     for (const g of Array.from(defs.children)) {
+      if (g.localName === "path") {
+        allowed(g, ["id", "d"]);
+        const id = g.getAttribute("id"),
+          path = g.getAttribute("d");
+        if (!id || !path || g.children.length || textPaths.has(id))
+          throw Error("Invalid local text path");
+        parseSvgPath(path);
+        textPaths.set(id, path);
+        continue;
+      }
+      if (g.localName === "mask") {
+        rawMasks.push(g);
+        continue;
+      }
       if (g.localName === "clipPath") {
         allowed(g, ["id", "clipPathUnits"]);
         const id = g.getAttribute("id");
@@ -398,6 +460,7 @@ export function importSvg(raw: string): {
       allowed(g, [
         "id",
         "gradientTransform",
+        "gradientUnits",
         "x1",
         "y1",
         "x2",
@@ -410,12 +473,25 @@ export function importSvg(raw: string): {
       if (!id || gradients.has(id)) throw Error("Invalid gradient id");
       let angle = 0;
       const transform = g.getAttribute("gradientTransform");
-      if (transform) {
+      const alphaScale =
+        transform && /^scale\(([-+\d.eE]+) ([-+\d.eE]+)\)$/.exec(transform);
+      if (transform && !alphaScale) {
         const m = /^rotate\(([-+\d.eE]+) \.5 \.5\)$/.exec(transform);
         if (!m || g.localName !== "linearGradient")
           throw Error("Unsupported gradient transform");
         angle = Number(m[1]);
       }
+      if (
+        g.hasAttribute("gradientUnits") &&
+        (!alphaScale || g.getAttribute("gradientUnits") !== "userSpaceOnUse")
+      )
+        throw Error("Unsupported gradient units");
+      if (
+        alphaScale &&
+        (!g.hasAttribute("gradientUnits") ||
+          !alphaScale.slice(1).every((v) => Number(v) > 0 && Number(v) <= 1e7))
+      )
+        throw Error("Invalid alpha gradient transform");
       const stops = Array.from(g.children).map((t) => {
         if (t.localName !== "stop") throw Error("Invalid gradient stop");
         allowed(t, ["offset", "stop-color", "stop-opacity"]);
@@ -433,20 +509,21 @@ export function importSvg(raw: string): {
         const v = g.getAttribute(k);
         return v?.endsWith("%") ? Number(v.slice(0, -1)) / 100 : n(g, k, def);
       };
-      const geometry = transform
-        ? undefined
-        : g.localName === "linearGradient"
-          ? {
-              from: [coord("x1", 0), coord("y1", 0)] as [number, number],
-              to: [coord("x2", 1), coord("y2", 0)] as [number, number],
-            }
-          : {
-              from: [coord("cx", 0.5), coord("cy", 0.5)] as [number, number],
-              to: [coord("cx", 0.5) + coord("r", 0.5), coord("cy", 0.5)] as [
-                number,
-                number,
-              ],
-            };
+      const geometry =
+        transform && !alphaScale
+          ? undefined
+          : g.localName === "linearGradient"
+            ? {
+                from: [coord("x1", 0), coord("y1", 0)] as [number, number],
+                to: [coord("x2", 1), coord("y2", 0)] as [number, number],
+              }
+            : {
+                from: [coord("cx", 0.5), coord("cy", 0.5)] as [number, number],
+                to: [coord("cx", 0.5) + coord("r", 0.5), coord("cy", 0.5)] as [
+                  number,
+                  number,
+                ],
+              };
       gradients.set(id, {
         kind: g.localName === "linearGradient" ? "linear" : "radial",
         stops,
@@ -465,6 +542,78 @@ export function importSvg(raw: string): {
     }
     return solid(color(v, "#000000"));
   };
+  for (const el of rawMasks) {
+    allowed(el, [
+      "id",
+      "maskUnits",
+      "maskContentUnits",
+      "mask-type",
+      "x",
+      "y",
+      "width",
+      "height",
+      "data-source-width",
+      "data-source-height",
+    ]);
+    const id = el.getAttribute("id"),
+      g = el.children[0];
+    if (
+      !id ||
+      masks.has(id) ||
+      el.getAttribute("mask-type") !== "alpha" ||
+      el.getAttribute("maskUnits") !== "userSpaceOnUse" ||
+      el.getAttribute("maskContentUnits") !== "userSpaceOnUse" ||
+      el.children.length !== 1 ||
+      g.localName !== "g" ||
+      g.children.length !== 1
+    )
+      throw Error("Unsupported alpha mask");
+    allowed(g, ["transform", "opacity"]);
+    const mat = /^matrix\(([-+\d.eE ,]+)\)$/.exec(
+      g.getAttribute("transform") ?? "",
+    );
+    const matrix = mat?.[1].trim().split(/[ ,]+/).map(Number);
+    if (!matrix || matrix.length !== 6 || !matrix.every(Number.isFinite))
+      throw Error("Invalid mask matrix");
+    const width = n(el, "data-source-width"),
+      height = n(el, "data-source-height"),
+      opacity = n(g, "opacity", 1);
+    const node = g.children[0];
+    const common = {
+      width,
+      height,
+      opacity,
+      matrix: [1, 0, 0, 1, 0, 0] as AlphaMask["matrix"],
+    };
+    let mask: AlphaMask;
+    if (node.localName === "path") {
+      allowed(node, ["d", "fill", "fill-rule"]);
+      const path = node.getAttribute("d") ?? "";
+      parseSvgPath(path);
+      mask = {
+        ...common,
+        kind: "path",
+        path,
+        fill: paint(node.getAttribute("fill"), solid("#ffffff")),
+        evenOdd: node.getAttribute("fill-rule") === "evenodd",
+      };
+    } else if (node.localName === "image") {
+      allowed(node, ["width", "height", "href", "preserveAspectRatio"]);
+      if (
+        n(node, "width") !== width ||
+        n(node, "height") !== height ||
+        node.getAttribute("preserveAspectRatio") !== "none"
+      )
+        throw Error("Invalid mask image geometry");
+      mask = {
+        ...common,
+        kind: "image",
+        imageData: node.getAttribute("href") ?? "",
+      };
+    } else throw Error("Unsupported mask geometry");
+    if (node.children.length) throw Error("Invalid mask geometry");
+    masks.set(id, { mask, matrix });
+  }
   type Style = {
     fill: Paint;
     stroke: string;
@@ -480,6 +629,7 @@ export function importSvg(raw: string): {
     w?: number;
     h?: number;
     clip?: Point[][];
+    alpha?: { mask: AlphaMask; matrix: number[] }[];
   };
   const common = [
     "id",
@@ -499,10 +649,32 @@ export function importSvg(raw: string): {
     "style",
     "filter",
     "clip-path",
+    "mask",
   ];
   function walk(el: Element, inherit: Style) {
     const tag = el.localName;
     if (tag === "defs") return;
+    if (tag === "rect" && el.getAttribute("data-board-background") === "true") {
+      if (
+        el.parentElement !== root ||
+        b.background !== undefined ||
+        n(el, "width") !== b.width ||
+        n(el, "height") !== b.height ||
+        el.children.length
+      )
+        throw Error("Invalid board background");
+      allowed(el, [
+        "data-board-background",
+        "width",
+        "height",
+        "fill",
+        "opacity",
+      ]);
+      b.background = color(el.getAttribute("fill"), "#ffffff");
+      b.backgroundOpacity = n(el, "opacity", 1);
+      return;
+    }
+
     if (tag === "title" || tag === "desc" || tag === "metadata") {
       warnings.push("Metadata omitted: " + tag);
       return;
@@ -571,6 +743,15 @@ export function importSvg(raw: string): {
         throw Error("Unsupported clip reference");
       state.clip = clips.get(m[1]);
     }
+    if (el.hasAttribute("mask")) {
+      const id = /^url\(#([a-zA-Z0-9_-]+)\)$/.exec(
+          el.getAttribute("mask") ?? "",
+        )?.[1],
+        m = id && masks.get(id);
+      if (!m || (inherit.alpha?.length ?? 0) >= 4)
+        throw Error("Unsupported alpha mask reference");
+      state.alpha = [...(inherit.alpha ?? []), m];
+    }
     if (el.hasAttribute("filter")) {
       const m = /^url\(#([A-Za-z0-9_-]+)\)$/.exec(el.getAttribute("filter")!);
       if (!m || !filters.has(m[1])) throw Error("Unsupported filter reference");
@@ -622,7 +803,10 @@ export function importSvg(raw: string): {
       );
       if (
         children.length > 1 &&
-        (state.clip || state.rotation || n(el, "opacity", 1) !== 1)
+        (state.clip ||
+          state.alpha ||
+          state.rotation ||
+          n(el, "opacity", 1) !== 1)
       )
         throw Error("Group rotation/opacity requires a single editable object");
       for (const child of Array.from(el.children)) walk(child, state);
@@ -720,11 +904,36 @@ export function importSvg(raw: string): {
                 : "left";
         if (!["start", "middle", "end"].includes(anchor))
           throw Error("Unsupported text anchor");
-        const lines = Array.from(el.children);
+        const pathEl =
+          el.children.length === 1 && el.children[0].localName === "textPath"
+            ? el.children[0]
+            : null;
+        let pathText: string | undefined,
+          pathOffset = 0;
+        if (pathEl) {
+          allowed(pathEl, ["href", "startOffset"]);
+          const id = /^#([A-Za-z0-9_-]+)$/.exec(
+              pathEl.getAttribute("href") ?? "",
+            )?.[1],
+            off = pathEl.getAttribute("startOffset") ?? "0%";
+          if (
+            !id ||
+            !textPaths.has(id) ||
+            !/^[-+\d.eE]+%$/.test(off) ||
+            !state.w ||
+            !state.h
+          )
+            throw Error("Unsupported text path reference");
+          pathText = textPaths.get(id);
+          pathOffset = Number(off.slice(0, -1)) / 100;
+        }
+        const lines = pathEl ? [pathEl] : Array.from(el.children);
         for (const t of lines) {
-          if (t.localName !== "tspan")
-            throw Error("Complex SVG text not supported");
-          allowed(t, ["x", "y"]);
+          if (t !== pathEl) {
+            if (t.localName !== "tspan")
+              throw Error("Complex SVG text not supported");
+            allowed(t, ["x", "y"]);
+          }
           for (const r of Array.from(t.children)) {
             if (r.localName !== "tspan" || r.children.length)
               throw Error("Complex styled text not supported");
@@ -742,11 +951,20 @@ export function importSvg(raw: string): {
         }
         const width =
             state.w ?? Math.max(1, (el.textContent ?? "").length * fs * 0.6),
-          firstX = lines.length ? n(lines[0], "x", n(el, "x")) : n(el, "x"),
-          firstY = lines.length ? n(lines[0], "y", n(el, "y")) : n(el, "y");
+          firstX = pathEl
+            ? 0
+            : lines.length
+              ? n(lines[0], "x", n(el, "x"))
+              : n(el, "x"),
+          firstY = pathEl
+            ? fs
+            : lines.length
+              ? n(lines[0], "y", n(el, "y"))
+              : n(el, "y");
         const lineHeight =
           lines.length > 1 ? (n(lines[1], "y") - firstY) / fs : 1.2;
         if (
+          !pathEl &&
           lines.some(
             (t, i) =>
               Math.abs(n(t, "x") - firstX) > 0.01 ||
@@ -756,12 +974,24 @@ export function importSvg(raw: string): {
           throw Error("Unsupported text span layout");
         s = shape(
           "text",
-          firstX -
-            (align === "center" ? width / 2 : align === "right" ? width : 0),
+          pathEl
+            ? 0
+            : firstX -
+                (align === "center"
+                  ? width / 2
+                  : align === "right"
+                    ? width
+                    : 0),
           firstY - fs,
           width,
           state.h ?? fs * lineHeight * Math.max(1, lines.length),
         );
+        if (pathText)
+          s.textPath = {
+            d: normalizeTextPath(pathText, s.w, s.h),
+            offset: pathOffset,
+            reverse: false,
+          };
         s.fontSize = fs;
         s.text = lines.length
           ? lines.map((t) => t.textContent ?? "").join("\n")
@@ -838,6 +1068,20 @@ export function importSvg(raw: string): {
       );
       s.clipRegions = evenOddRegions(rings);
     }
+    if (state.alpha)
+      s.alphaMasks = state.alpha.map(
+        ({ mask, matrix: [a, b, c, d, e, f] }) => ({
+          ...mask,
+          matrix: [
+            (a * mask.width) / s.w,
+            (b * mask.width) / s.h,
+            (c * mask.height) / s.w,
+            (d * mask.height) / s.h,
+            (e - s.x) / s.w,
+            (f - s.y) / s.h,
+          ],
+        }),
+      );
     s.x += state.tx;
     s.y += state.ty;
     s.rotation = state.rotation;

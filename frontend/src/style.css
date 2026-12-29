@@ -2285,3 +2285,42 @@ button svg {
     max-height: 220px;
   }
 }
+
+.icc-proof {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+  border-block: 1px solid var(--line, #333);
+}
+.icc-proof h3 {
+  font-size: 13px;
+  margin: 0;
+  font-weight: 650;
+}
+.proof-colors {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.proof-colors > div {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 11px;
+}
+.proof-colors > div > div {
+  height: 42px;
+  border: 1px solid var(--line, #555);
+  border-radius: 5px;
+}
+.proof-colors code {
+  font-size: 10px;
+}
+.icc-preview {
+  width: 100%;
+  height: auto;
+  max-height: 300px;
+  object-fit: contain;
+  background: repeating-conic-gradient(#999 0% 25%, #bbb 0% 50%) 50% / 12px 12px;
+  border-radius: 4px;
+}

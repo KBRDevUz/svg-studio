@@ -103,7 +103,7 @@ it("imports outline mask chains and preserves break-mask flags and artboard plac
   expect(b.objects[2].clipRegions).toBeUndefined();
 });
 
-it("snapshots uniform alpha masks while keeping a compatibility warning", () => {
+it("retains uniform alpha independently of the target opacity", () => {
   const r = (name: string, alpha: number) => ({
     _class: "rectangle",
     name,
@@ -138,11 +138,12 @@ it("snapshots uniform alpha masks while keeping a compatibility warning", () => 
   });
   const { document, report } = importSketch(bytes);
   const [, masked, free] = document.boards[0].objects;
-  expect(masked.opacity).toBeCloseTo(0.4);
-  expect(masked.clipRegions).toBeDefined();
+  expect(masked.opacity).toBe(1);
+  expect(masked.alphaMasks?.[0].opacity).toBeCloseTo(0.4);
+  expect(document.boards[0].objects[0].hidden).toBe(true);
   expect(free.opacity).toBe(1);
-  expect(free.clipRegions).toBeUndefined();
+  expect(free.alphaMasks).toBeUndefined();
   expect(
-    report.notes.some((n) => n.message.includes("Uniform alpha mask")),
+    report.notes.some((n) => n.message.includes("Alpha mask coverage")),
   ).toBe(true);
 });

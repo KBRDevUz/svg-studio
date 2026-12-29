@@ -1,3 +1,7 @@
+import { parseSvgPath } from "./svgPath";
+import { imageDimensions } from "./bitmapCache";
+import { drawCanvasTextPath } from "./textPath";
+import { localMaskMatrix, maskPadding } from "./alphaMask";
 import { richLines } from "./richText";
 import { Board, Shape, Point, polygonPoints, pathData } from "./model";
 import { bounds, worldPoint } from "./geometry";
@@ -40,9 +44,16 @@ export function geometryPath(s: Shape): Path2D {
   return p;
 }
 function conservativeBounds(s: Shape): Box | null {
-  if (s.d || s.kind === "text") return null;
+  if (s.kind === "text") return null;
+  let contour = s.points;
+  if (s.d)
+    try {
+      contour = parseSvgPath(s.d).flatMap((p) => p.points);
+    } catch {
+      return null;
+    }
   const b = bounds(s),
-    points = s.points.flatMap((p) => [
+    points = contour.flatMap((p) => [
       p,
       { x: p.x + (p.inX ?? 0), y: p.y + (p.inY ?? 0) },
       { x: p.x + (p.outX ?? 0), y: p.y + (p.outY ?? 0) },
@@ -145,6 +156,7 @@ export function hitShape(
     if (s.hidden || s.opacity === 0) continue;
     const q = localPoint(s, p),
       path = geometryPath(s);
+    if (s.alphaMasks?.length && !visibleThroughMasks(s, q, c)) continue;
     if (
       s.clipRegions !== undefined &&
       !c.isPointInPath(new Path2D(clipData(s)), q.x, q.y, "evenodd")
@@ -191,27 +203,147 @@ const colorAlpha = (color: string, alpha = 1) => {
 };
 const images = new Map<
   string,
-  { image: HTMLImageElement; ready: boolean; listeners: Set<() => void> }
+  {
+    image: HTMLImageElement;
+    ready: boolean;
+    listeners: Set<() => void>;
+    bytes: number;
+  }
 >();
+let imageBytes = 0;
+const rejectedImages = new Set<string>();
 function cachedImage(data: string, onReady?: () => void) {
+  if (rejectedImages.has(data)) return null;
   let rec = images.get(data);
   if (!rec) {
-    if (images.size >= 64) images.delete(images.keys().next().value!);
+    let bytes = Infinity;
+    try {
+      const dim = imageDimensions(data);
+      if (dim && dim.w > 0 && dim.h > 0) bytes = dim.w * dim.h * 4;
+    } catch {}
+    if (bytes > 64 * 1024 * 1024) {
+      if (rejectedImages.size >= 64)
+        rejectedImages.delete(rejectedImages.values().next().value!);
+      rejectedImages.add(data);
+      return null;
+    }
+    while (images.size >= 64 || imageBytes + bytes > 128 * 1024 * 1024) {
+      const [key, old] = images.entries().next().value!;
+      images.delete(key);
+      imageBytes -= old.bytes;
+      old.listeners.clear();
+      old.image.src = "";
+    }
     const image = new Image();
-    rec = { image, ready: false, listeners: new Set() };
+    rec = { image, ready: false, listeners: new Set(), bytes };
     images.set(data, rec);
+    imageBytes += bytes;
     const r = rec;
     image.onload = () => {
+      if (images.get(data) !== r) return;
       r.ready = true;
       for (const listener of r.listeners) listener();
       r.listeners.clear();
     };
-    image.onerror = () => r.listeners.clear();
+    image.onerror = () => {
+      r.listeners.clear();
+      if (images.get(data) === r) {
+        images.delete(data);
+        imageBytes -= r.bytes;
+        if (rejectedImages.size >= 64)
+          rejectedImages.delete(rejectedImages.values().next().value!);
+        rejectedImages.add(data);
+      }
+    };
     image.src = data;
+  } else {
+    images.delete(data);
+    images.set(data, rec);
   }
   if (!rec.ready && onReady && rec.listeners.size < 32)
     rec.listeners.add(onReady);
   return rec.ready ? rec.image : null;
+}
+const hitMaskPaths = new WeakMap<object, Path2D>();
+let sampleCtx: CanvasRenderingContext2D | null = null;
+function visibleThroughMasks(s: Shape, p: Point, c: CanvasRenderingContext2D) {
+  for (const m of s.alphaMasks ?? []) {
+    if (m.opacity <= 0.01) return false;
+    const [a, b, k, d, e, f] = localMaskMatrix(s, m),
+      det = a * d - b * k;
+    if (Math.abs(det) < 1e-12) return false;
+    const x = (d * (p.x - e) - k * (p.y - f)) / det,
+      y = (-b * (p.x - e) + a * (p.y - f)) / det;
+    if (m.kind === "image") {
+      if (x < 0 || y < 0 || x >= m.width || y >= m.height) return false;
+      const image = cachedImage(m.imageData);
+      if (!image) continue;
+      if (!sampleCtx) {
+        const cv = document.createElement("canvas");
+        cv.width = cv.height = 1;
+        sampleCtx = cv.getContext("2d", { willReadFrequently: true });
+      }
+      if (sampleCtx) {
+        sampleCtx.clearRect(0, 0, 1, 1);
+        sampleCtx.drawImage(
+          image,
+          Math.floor((x * image.naturalWidth) / m.width),
+          Math.floor((y * image.naturalHeight) / m.height),
+          1,
+          1,
+          0,
+          0,
+          1,
+          1,
+        );
+        if (sampleCtx.getImageData(0, 0, 1, 1).data[3] * m.opacity < 3)
+          return false;
+      }
+    } else {
+      let path = hitMaskPaths.get(m);
+      if (!path) {
+        path = new Path2D(m.path);
+        hitMaskPaths.set(m, path);
+      }
+      if (!c.isPointInPath(path, x, y, m.evenOdd ? "evenodd" : "nonzero"))
+        return false;
+      if (m.fill.kind === "solid") {
+        if (m.fill.color === "none") return false;
+        continue;
+      }
+      const { from, to } = gradientGeometry(m.fill),
+        dx = to[0] - from[0],
+        dy = to[1] - from[1],
+        rx = x / m.width - from[0],
+        ry = y / m.height - from[1];
+      const t = Math.max(
+        0,
+        Math.min(
+          1,
+          m.fill.kind === "linear"
+            ? (rx * dx + ry * dy) / Math.max(1e-12, dx * dx + dy * dy)
+            : Math.hypot(rx, ry) / Math.max(0.0001, Math.hypot(dx, dy)),
+        ),
+      );
+      const stops = [...m.fill.stops].sort((a, b) => a.offset - b.offset);
+      let opacity = stops[0].opacity ?? 1;
+      for (let i = 1; i < stops.length; i++) {
+        const a = stops[i - 1],
+          b = stops[i];
+        if (t <= b.offset) {
+          const mix = Math.max(
+            0,
+            Math.min(1, (t - a.offset) / Math.max(1e-8, b.offset - a.offset)),
+          );
+          opacity = (a.opacity ?? 1) * (1 - mix) + (b.opacity ?? 1) * mix;
+          break;
+        }
+        opacity = b.opacity ?? 1;
+      }
+      if (opacity * m.opacity < 0.01) return false;
+    }
+  }
+  return true;
 }
 function fillPath(c: CanvasRenderingContext2D, s: Shape, p: Path2D) {
   const f = s.fill,
@@ -243,12 +375,139 @@ function fillPath(c: CanvasRenderingContext2D, s: Shape, p: Path2D) {
   c.fill(normalized, rule);
   c.restore();
 }
+// Reusable, bounded isolation buffers ensure destination-in never affects
+// previously rendered layers. The target bounds are cropped in device pixels.
+const maskScratch = new WeakMap<
+  CanvasRenderingContext2D,
+  [HTMLCanvasElement, HTMLCanvasElement]
+>();
+function drawMasked(
+  c: CanvasRenderingContext2D,
+  s: Shape,
+  onReady?: () => void,
+) {
+  const transform = c.getTransform(),
+    pad = maskPadding(s);
+  const points = [
+    { x: -pad, y: -pad },
+    { x: s.w + pad, y: -pad },
+    { x: s.w + pad, y: s.h + pad },
+    { x: -pad, y: s.h + pad },
+  ]
+    .map((p) => worldPoint(s, p))
+    .map((p) => transform.transformPoint(p));
+  const x = Math.max(0, Math.floor(Math.min(...points.map((p) => p.x)))),
+    y = Math.max(0, Math.floor(Math.min(...points.map((p) => p.y))));
+  const w =
+      Math.min(c.canvas.width, Math.ceil(Math.max(...points.map((p) => p.x)))) -
+      x,
+    h =
+      Math.min(
+        c.canvas.height,
+        Math.ceil(Math.max(...points.map((p) => p.y))),
+      ) - y;
+  if (w <= 0 || h <= 0) return;
+  const ratio = Math.min(
+    1,
+    Math.sqrt(4_000_000 / (w * h)),
+    4096 / Math.max(w, h),
+  );
+  const width = Math.max(1, Math.ceil(w * ratio)),
+    height = Math.max(1, Math.ceil(h * ratio)),
+    sx = width / w,
+    sy = height / h;
+  let scratch = maskScratch.get(c);
+  if (!scratch) {
+    scratch = [
+      document.createElement("canvas"),
+      document.createElement("canvas"),
+    ];
+    maskScratch.set(c, scratch);
+  }
+  const [art, mask] = scratch;
+  for (const cv of scratch) {
+    if (cv.width !== width) cv.width = width;
+    if (cv.height !== height) cv.height = height;
+  }
+  const ac = art.getContext("2d")!,
+    mc = mask.getContext("2d")!;
+  const initialize = (ctx: CanvasRenderingContext2D) => {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, width, height);
+    ctx.setTransform(
+      transform.a * sx,
+      transform.b * sy,
+      transform.c * sx,
+      transform.d * sy,
+      (transform.e - x) * sx,
+      (transform.f - y) * sy,
+    );
+  };
+  initialize(ac);
+  drawCanvasShape(
+    ac,
+    {
+      ...s,
+      alphaMasks: undefined,
+      appearance: { ...s.appearance, blend: "normal" },
+    },
+    onReady,
+  );
+  for (const m of s.alphaMasks ?? []) {
+    initialize(mc);
+    mc.translate(s.x + s.w / 2, s.y + s.h / 2);
+    mc.rotate((s.rotation * Math.PI) / 180);
+    mc.scale(s.appearance?.flipX ? -1 : 1, s.appearance?.flipY ? -1 : 1);
+    mc.translate(-s.w / 2, -s.h / 2);
+    mc.transform(...localMaskMatrix(s, m));
+    mc.globalAlpha = m.opacity;
+    if (m.kind === "image") {
+      const img = cachedImage(m.imageData, onReady);
+      if (img) mc.drawImage(img, 0, 0, m.width, m.height);
+    } else
+      fillPath(
+        mc,
+        {
+          ...s,
+          kind: "path",
+          w: m.width,
+          h: m.height,
+          fill: m.fill,
+          regions: undefined,
+          evenOdd: m.evenOdd,
+        },
+        new Path2D(m.path),
+      );
+    ac.save();
+    ac.setTransform(1, 0, 0, 1, 0, 0);
+    ac.globalAlpha = 1;
+    ac.globalCompositeOperation = "destination-in";
+    ac.drawImage(mask, 0, 0);
+    ac.restore();
+  }
+  c.save();
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.globalAlpha = 1;
+  c.globalCompositeOperation = (
+    s.appearance?.blend && s.appearance.blend !== "normal"
+      ? s.appearance.blend
+      : "source-over"
+  ) as GlobalCompositeOperation;
+  c.drawImage(art, x, y, w, h);
+  c.restore();
+}
 export function drawCanvasShape(
   c: CanvasRenderingContext2D,
   s: Shape,
   onReady?: () => void,
 ) {
   if (s.hidden || s.opacity <= 0) return;
+  if (s.alphaMasks?.length) {
+    drawMasked(c, s, onReady);
+    return;
+  }
   const a = s.appearance,
     t = textLayout(s);
   c.save();
@@ -279,6 +538,11 @@ export function drawCanvasShape(
     c.globalAlpha = s.opacity;
     if (img) c.drawImage(img, 0, 0, s.w, s.h);
   } else if (s.kind === "text") {
+    if (s.textPath) {
+      drawCanvasTextPath(c, s);
+      c.restore();
+      return;
+    }
     if (s.textRuns?.length) {
       const font = (r: import("./richText").StyledSpan) => {
         c.font =

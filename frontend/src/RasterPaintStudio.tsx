@@ -235,6 +235,10 @@ export function RasterPaintStudio({
     [grain, setGrain] = useState(0.35),
     [dryRate, setDryRate] = useState(0.12),
     [diffusion, setDiffusion] = useState(0.65),
+    [paperAbsorption, setPaperAbsorption] = useState(0.35),
+    [granulation, setGranulation] = useState(0.4),
+    [tiltX, setTiltX] = useState(0),
+    [tiltY, setTiltY] = useState(0),
     [autoWet, setAutoWet] = useState(true),
     [zoom, setZoom] = useState(1),
     [ready, setReady] = useState(false),
@@ -381,7 +385,12 @@ export function RasterPaintStudio({
         tool !== "dry-brush" &&
         tool !== "pigment-lift"
       )
-        s.advanceWet(1, dryRate, diffusion);
+        s.advanceWet(1, dryRate, diffusion, {
+          paperAbsorption,
+          granulation,
+          tiltX,
+          tiltY,
+        });
       commitStroke();
     }
     setSelectionDraft(null);
@@ -532,7 +541,13 @@ export function RasterPaintStudio({
     s.begin();
     try {
       if (dry) s.dryPaint();
-      else s.advanceWet(2, dryRate, diffusion);
+      else
+        s.advanceWet(2, dryRate, diffusion, {
+          paperAbsorption,
+          granulation,
+          tiltX,
+          tiltY,
+        });
       commitStroke();
       refresh();
     } catch (e) {
@@ -858,6 +873,8 @@ export function RasterPaintStudio({
                     ["Paper grain", grain, setGrain],
                     ["Diffusion", diffusion, setDiffusion],
                     ["Drying", dryRate, setDryRate],
+                    ["Paper absorption", paperAbsorption, setPaperAbsorption],
+                    ["Pigment granulation", granulation, setGranulation],
                   ] as const
                 ).map(([label, value, set]) => (
                   <label key={label} className="paint-slider">
@@ -869,6 +886,28 @@ export function RasterPaintStudio({
                       aria-label={label}
                       type="range"
                       min={0}
+                      max={1}
+                      step={0.01}
+                      value={value}
+                      onChange={(e) => set(+e.target.value)}
+                    />
+                  </label>
+                ))}
+                {(
+                  [
+                    ["Horizontal tilt", tiltX, setTiltX],
+                    ["Vertical tilt", tiltY, setTiltY],
+                  ] as const
+                ).map(([label, value, set]) => (
+                  <label key={label} className="paint-slider">
+                    <span>
+                      {label}
+                      <b>{Math.round(value * 100)}%</b>
+                    </span>
+                    <input
+                      aria-label={label}
+                      type="range"
+                      min={-1}
                       max={1}
                       step={0.01}
                       value={value}

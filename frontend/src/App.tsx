@@ -1,3 +1,5 @@
+import { attachTextPath } from "./textPath";
+import { applyAlphaMask } from "./alphaMask";
 import { ComponentStudio } from "./ComponentStudio";
 import { reconcileComponents } from "./components";
 import { useState, useEffect, useRef, useCallback } from "react";
@@ -976,6 +978,84 @@ export default function App() {
             ),
           ),
       ],
+      [
+        "Alpha mask to top selected layer",
+        () => {
+          try {
+            const layers = b.objects.filter(
+              (s) => selected.includes(s.id) && !s.locked && !s.hidden,
+            );
+            if (layers.length < 2)
+              throw Error(
+                "Select source artwork and top vector/bitmap alpha mask",
+              );
+            const mask = layers.at(-1)!;
+            objects(
+              b.objects.map((s) =>
+                s === mask
+                  ? { ...s, hidden: true }
+                  : layers.includes(s)
+                    ? applyAlphaMask(s, mask)
+                    : s,
+              ),
+            );
+            select(layers.slice(0, -1).map((s) => s.id));
+            flash("Alpha mask created; source retained hidden");
+          } catch (e) {
+            flash(String(e));
+          }
+        },
+      ],
+      [
+        "Release alpha masks",
+        () =>
+          objects(
+            b.objects.map((s) =>
+              selected.includes(s.id) && !s.locked
+                ? { ...s, alphaMasks: undefined }
+                : s,
+            ),
+          ),
+      ],
+      [
+        "Attach text to selected path",
+        () => {
+          try {
+            const layers = b.objects.filter(
+              (s) => selected.includes(s.id) && !s.locked && !s.hidden,
+            );
+            const text = layers.find((s) => s.kind === "text"),
+              path = layers.find((s) => s.kind !== "text");
+            if (layers.length !== 2 || !text || !path)
+              throw Error("Select exactly one text layer and one vector path");
+            const next = attachTextPath(text, path);
+            objects(
+              b.objects.map((s) =>
+                s.id === text.id
+                  ? next
+                  : s.id === path.id
+                    ? { ...s, hidden: true }
+                    : s,
+              ),
+            );
+            select([text.id]);
+            flash("Text follows path; source retained hidden");
+          } catch (e) {
+            flash(String(e));
+          }
+        },
+      ],
+      [
+        "Detach text path",
+        () =>
+          objects(
+            b.objects.map((s) =>
+              selected.includes(s.id) && !s.locked
+                ? { ...s, textPath: undefined }
+                : s,
+            ),
+          ),
+      ],
       ["Convert to editable path", () => pathEdit(toEditablePath)],
       ["Reverse path", () => pathEdit(reversePath)],
       ["Smooth path", () => pathEdit((s) => smoothNodes(toEditablePath(s)))],
@@ -1586,6 +1666,7 @@ export default function App() {
             />
           ) : studio === "color" ? (
             <ColorStudio
+              doc={doc}
               color={brushColor}
               setColor={setBrushColor}
               objects={b.objects}

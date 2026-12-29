@@ -301,3 +301,53 @@ it("preserves a compatible native shared layer style override", () => {
   expect(restored.fill).toEqual(solid("#0066ff"));
   expect(restored.component?.overrides).toContain("fill");
 });
+
+it("writes native plain text style overrides and imports the override typography instead of master attributes", () => {
+  let d = newDocument();
+  const text = {
+    ...shape("text", 0, 0, 200, 60),
+    text: "Title",
+    fontSize: 18,
+    fill: solid("#aa0000"),
+    sketchStyle: { id: "red", name: "Red Title" },
+  };
+  d = replaceObjects(d, [text]);
+  const c = createComponent(d, [text.id], "Title");
+  const r = insertComponent(
+    c.doc,
+    c.component,
+    c.doc.components![0].variants[0].id,
+    100,
+    100,
+  );
+  d = reconcileComponents(
+    r.doc,
+    replaceObjects(
+      r.doc,
+      activeBoard(r.doc).objects.map((o) =>
+        r.ids.includes(o.id)
+          ? {
+              ...o,
+              fill: solid("#0066ff"),
+              fontSize: 28,
+              sketchStyle: { id: "blue", name: "Blue Title" },
+            }
+          : o,
+      ),
+    ),
+  );
+  const { bytes } = exportSketch(d),
+    files = unzipSync(bytes);
+  const page = JSON.parse(
+    strFromU8(files[Object.keys(files).find((k) => k.startsWith("pages/"))!]),
+  );
+  expect(page.layers[0].layers[1].overrideValues[0].overrideName).toMatch(
+    /_textStyle$/,
+  );
+  const restored = importSketch(bytes).document.boards[0].objects.find(
+    (o) => o.sketchStyle?.name === "Blue Title",
+  )!;
+  expect(restored.fontSize).toBe(28);
+  expect(restored.fill).toEqual(solid("#0066ff"));
+  expect(restored.component?.overrides).toContain("fontSize");
+});

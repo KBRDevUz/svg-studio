@@ -71,20 +71,21 @@ struct V { @builtin(position) pos:vec4f, @location(0) uv:vec2f }
 const bitmapWGSL = `
 struct Camera {originViewport:vec4f,zoomPad:vec4f}
 struct Bitmap {centerSize:vec4f,flipAngleOpacity:vec4f}
-struct V {@builtin(position) pos:vec4f,@location(0) uv:vec2f}
+struct V {@builtin(position) pos:vec4f,@location(0) uv:vec2f,@location(1) @interpolate(flat) opacity:f32}
 @group(0) @binding(0) var<uniform> camera:Camera;
-@group(0) @binding(1) var<uniform> bitmap:Bitmap;
+@group(0) @binding(1) var<storage, read> bitmaps:array<Bitmap>;
 @group(0) @binding(2) var bitmapSampler:sampler;
 @group(0) @binding(3) var bitmapTexture:texture_2d<f32>;
-@vertex fn vert(@builtin(vertex_index) i:u32)->V{
+@vertex fn vert(@builtin(vertex_index) i:u32,@builtin(instance_index) instance:u32)->V{
+ let bitmap=bitmaps[instance];
  let uv=array<vec2f,6>(vec2f(0.,0.),vec2f(1.,0.),vec2f(1.,1.),vec2f(0.,0.),vec2f(1.,1.),vec2f(0.,1.))[i];
  let p=(uv-.5)*bitmap.centerSize.zw*bitmap.flipAngleOpacity.xy;
  let cs=cos(bitmap.flipAngleOpacity.z);let sn=sin(bitmap.flipAngleOpacity.z);
  let world=vec2f(cs*p.x-sn*p.y,sn*p.x+cs*p.y)+bitmap.centerSize.xy;
  let screen=(world*camera.zoomPad.x+camera.originViewport.xy)/camera.originViewport.zw;
- return V(vec4f(screen.x*2.-1.,1.-screen.y*2.,0.,1.),uv);
+ return V(vec4f(screen.x*2.-1.,1.-screen.y*2.,0.,1.),uv,bitmap.flipAngleOpacity.w);
 }
-@fragment fn frag(v:V)->@location(0) vec4f{return textureSample(bitmapTexture,bitmapSampler,v.uv)*bitmap.flipAngleOpacity.w;}
+@fragment fn frag(v:V)->@location(0) vec4f{return textureSample(bitmapTexture,bitmapSampler,v.uv)*v.opacity;}
 `;
 const floatsPerObject = 188;
 function rgba(hex: string, opacity = 1) {
@@ -110,6 +111,7 @@ export function webGpuGeometry(
     sw = s.stroke === "none" ? 0 : s.strokeWidth;
   if (
     s.clipRegions !== undefined ||
+    s.alphaMasks?.length ||
     a?.shadow ||
     a?.blur ||
     a?.dash?.length ||
@@ -185,6 +187,19 @@ export class WebGpuRenderer {
   private pendingBitmaps = new Set<string>();
   private failedBitmaps = new Set<string>();
   private visibleBitmaps = new Set<string>();
+  private geometryCache = new Map<
+    Shape,
+    { zoom: number; value: ReturnType<typeof webGpuGeometry> }
+  >();
+  private geometry(s: Shape, zoom: number) {
+    const hit = this.geometryCache.get(s);
+    if (hit?.zoom === zoom) return hit.value;
+    const value = webGpuGeometry(s, zoom);
+    if (this.geometryCache.size >= 4096)
+      this.geometryCache.delete(this.geometryCache.keys().next().value!);
+    this.geometryCache.set(s, { zoom, value });
+    return value;
+  }
   private imageSizes = new Map<string, number>();
   private decoding = 0;
   private canBitmap(s: Shape) {
@@ -192,6 +207,7 @@ export class WebGpuRenderer {
       s.kind === "image" &&
       !!s.imageData &&
       !s.clipRegions &&
+      !s.alphaMasks?.length &&
       !s.appearance?.shadow &&
       !s.appearance?.blur &&
       s.w > 0 &&
@@ -408,6 +424,7 @@ export class WebGpuRenderer {
     this.retryBitmaps.clear();
     this.visibleBitmaps.clear();
     this.bitmaps.clear();
+    this.geometryCache.clear();
     this.context.unconfigure();
     this.device.destroy();
   }
@@ -449,7 +466,7 @@ export class WebGpuRenderer {
         bottom: (view.height - origin.y) / z,
       })
       .filter((s) => s.opacity > 0);
-    const geometry = draw.map((s) => webGpuGeometry(s, z));
+    const geometry = draw.map((s) => this.geometry(s, z));
     // Admit a stable visible working set to avoid cache thrashing under pressure.
     this.visibleBitmaps = new Set();
     let admittedBytes = 0;
@@ -624,21 +641,28 @@ export class WebGpuRenderer {
         );
         for (let i = 0; i < draw.length; ) {
           if (bitmapTextures[i]) {
-            const s = draw[i],
-              t = bitmapTextures[i]!;
-            const u = buffer(
-              new Float32Array([
-                s.x + s.w / 2,
-                s.y + s.h / 2,
-                s.w,
-                s.h,
-                s.appearance?.flipX ? -1 : 1,
-                s.appearance?.flipY ? -1 : 1,
-                (s.rotation * Math.PI) / 180,
-                s.opacity,
-              ]),
-              GPUBufferUsage.UNIFORM,
-            );
+            const t = bitmapTextures[i]!;
+            const start = i;
+            while (i < draw.length && bitmapTextures[i] === t) i++;
+            const count = i - start,
+              data = new Float32Array(count * 8);
+            for (let n = 0; n < count; n++) {
+              const s = draw[start + n];
+              data.set(
+                [
+                  s.x + s.w / 2,
+                  s.y + s.h / 2,
+                  s.w,
+                  s.h,
+                  s.appearance?.flipX ? -1 : 1,
+                  s.appearance?.flipY ? -1 : 1,
+                  (s.rotation * Math.PI) / 180,
+                  s.opacity,
+                ],
+                n * 8,
+              );
+            }
+            const u = buffer(data, GPUBufferUsage.STORAGE);
             pass.setPipeline(this.bitmap);
             pass.setBindGroup(
               0,
@@ -652,10 +676,9 @@ export class WebGpuRenderer {
                 ],
               }),
             );
-            pass.draw(6);
-            i++;
-            direct++;
-            directBitmaps++;
+            pass.draw(6, count);
+            direct += count;
+            directBitmaps += count;
             continue;
           }
           if (!geometry[i]) {

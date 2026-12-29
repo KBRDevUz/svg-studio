@@ -1,3 +1,10 @@
+import {
+  pigmentDensities,
+  densityReflectance,
+  mixPigment,
+  paperPore,
+  type WetPhysics,
+} from "./pigment";
 // Bounded RGBA8 paint surface with tile-based reversible pixel edits.
 // All operations act on pixels; PNG is only the portable save representation.
 export type Pixel = [number, number, number, number];
@@ -379,18 +386,14 @@ export class RasterSurface {
       ? !a.every((v, i) => v === b[i])
       : !!(a?.some((v) => v) || b?.some((v) => v));
   }
-  // Optical-density pigment mixing (subtractive approximation), not RGB interpolation.
+  // A bounded two-flux reflectance approximation in linear RGB.
   private pigmentMix(a: Pixel, b: Pixel, t: number): Pixel {
-    const reflect = (v: number) => Math.max(0.008, v / 255);
-    return [0, 1, 2]
-      .map(
-        (i) =>
-          255 *
-          Math.exp(
-            Math.log(reflect(a[i])) * (1 - t) + Math.log(reflect(b[i])) * t,
-          ),
-      )
-      .concat(a[3]) as Pixel;
+    return [
+      mixPigment(a[0], b[0], t),
+      mixPigment(a[1], b[1], t),
+      mixPigment(a[2], b[2], t),
+      a[3],
+    ];
   }
   private physicalDab(
     x: number,
@@ -475,9 +478,18 @@ export class RasterSurface {
   // One explicit bounded simulation step: diffusion of water and pigment across
   // four neighbours, evaporation, paper absorption and thickness-dependent flow.
   // All writes share the same tile transaction, including wetness-only edits.
-  advanceWet(steps = 1, dryRate = 0.12, diffusion = 0.65) {
+  advanceWet(
+    steps = 1,
+    dryRate = 0.12,
+    diffusion = 0.65,
+    physics: WetPhysics = {},
+  ) {
     if (!this.material) return;
     steps = Math.max(1, Math.min(8, Math.floor(steps)));
+    const absorption = clamp(physics.paperAbsorption ?? 0.35, 0, 1),
+      granulation = clamp(physics.granulation ?? 0.4, 0, 1),
+      tiltX = clamp(physics.tiltX ?? 0, -1, 1),
+      tiltY = clamp(physics.tiltY ?? 0, -1, 1);
     for (let step = 0; step < steps; step++) {
       const material = this.material.slice(),
         pixels = this.pixels.slice();
@@ -508,18 +520,23 @@ export class RasterSurface {
         w: Math.min(selection.x + selection.w, right + 2) - x0,
         h: Math.min(selection.y + selection.h, bottom + 2) - y0,
       };
-      const flow = clamp(diffusion, 0, 1) * 0.18;
+      const flow = clamp(diffusion, 0, 1) * 0.15;
       for (let y = r.y; y < r.y + r.h; y++)
         for (let x = r.x; x < r.x + r.w; x++) {
           if (!this.inside(x, y)) continue;
           const i = (y * this.width + x) * 2,
             water = material[i],
             thick = material[i + 1];
+          const alpha = pixels[i * 2 + 3] / 255,
+            pore = paperPore(x, y),
+            p0 = pigmentDensities[pixels[i * 2]],
+            p1 = pigmentDensities[pixels[i * 2 + 1]],
+            p2 = pigmentDensities[pixels[i * 2 + 2]];
           let mixWater = water,
-            mass = pixels[(i / 2) * 4 + 3] / 255,
-            c0 = pixels[i * 2] * mass,
-            c1 = pixels[i * 2 + 1] * mass,
-            c2 = pixels[i * 2 + 2] * mass;
+            mass = alpha,
+            c0 = p0 * alpha,
+            c1 = p1 * alpha,
+            c2 = p2 * alpha;
           let height = thick;
           for (let dir = 0; dir < 4; dir++) {
             const nx = x + (dir === 0 ? -1 : dir === 1 ? 1 : 0),
@@ -529,28 +546,59 @@ export class RasterSurface {
               nw = material[j],
               nh = material[j + 1];
             if (water === 0 && nw === 0) continue;
+            // Pair-symmetric porous-paper conductance is conservative before
+            // byte quantization. Gravity/bias uses a bounded upwind flux.
+            const conductivity =
+              1 - (granulation * 0.6 * (pore + paperPore(nx, ny))) / 2;
+            const diffWater = (nw - water) * flow * conductivity;
+            const tilt = (nx - x) * tiltX + (ny - y) * tiltY;
+            const advWater =
+              tilt >= 0 ? -water * tilt * 0.042 : nw * -tilt * 0.042;
+            mixWater += diffWater + advWater;
+            const wetness = Math.min(1, Math.max(water, nw) / 150);
             const mobility =
-              Math.min(1, Math.max(water, nw) / 150) *
-              (1 - Math.max(thick, nh) / 360) *
-              flow;
-            mixWater += (nw - water) * flow;
+              wetness * (1 - Math.max(thick, nh) / 360) * flow * conductivity;
+            const adv =
+              tilt >= 0
+                ? -Math.max(0, water / 255) * tilt * 0.035
+                : Math.max(0, nw / 255) * -tilt * 0.035;
             const nalpha = pixels[j * 2 + 3] / 255,
-              alpha = pixels[i * 2 + 3] / 255;
-            mass += (nalpha - alpha) * mobility;
-            c0 += (pixels[j * 2] * nalpha - pixels[i * 2] * alpha) * mobility;
+              advMass = adv >= 0 ? nalpha * adv : alpha * adv;
+            mass += (nalpha - alpha) * mobility + advMass;
+            c0 +=
+              (pigmentDensities[pixels[j * 2]] * nalpha - p0 * alpha) *
+                mobility +
+              (adv >= 0 ? pigmentDensities[pixels[j * 2]] : p0) * advMass;
             c1 +=
-              (pixels[j * 2 + 1] * nalpha - pixels[i * 2 + 1] * alpha) *
-              mobility;
+              (pigmentDensities[pixels[j * 2 + 1]] * nalpha - p1 * alpha) *
+                mobility +
+              (adv >= 0 ? pigmentDensities[pixels[j * 2 + 1]] : p1) * advMass;
             c2 +=
-              (pixels[j * 2 + 2] * nalpha - pixels[i * 2 + 2] * alpha) *
-              mobility;
-            height += (nh - thick) * mobility * 0.38;
+              (pigmentDensities[pixels[j * 2 + 2]] * nalpha - p2 * alpha) *
+                mobility +
+              (adv >= 0 ? pigmentDensities[pixels[j * 2 + 2]] : p2) * advMass;
+            height +=
+              (nh - thick) * mobility * 0.38 +
+              (adv >= 0 ? nh : thick) * adv * 0.38;
           }
-          const absorbed = clamp(dryRate, 0, 1) * (1.5 + mixWater * 0.25);
+          const absorbed =
+            clamp(dryRate, 0, 1) *
+            (1.5 + mixWater * (0.12 + absorption * (0.1 + pore * 0.3)));
           const nextWater = Math.max(0, mixWater - absorbed);
           if (water || nextWater || thick !== Math.round(height)) {
-            if (mass > 0.0005)
-              this.write(x, y, [c0 / mass, c1 / mass, c2 / mass, mass * 255]);
+            if (
+              Math.abs(mass - alpha) < 1e-8 &&
+              Math.abs(c0 - p0 * alpha) < 1e-8 &&
+              Math.abs(c1 - p1 * alpha) < 1e-8 &&
+              Math.abs(c2 - p2 * alpha) < 1e-8
+            ) {
+            } else if (mass > 0.0005)
+              this.write(x, y, [
+                densityReflectance(c0 / mass),
+                densityReflectance(c1 / mass),
+                densityReflectance(c2 / mass),
+                mass * 255,
+              ]);
             else this.write(x, y, [0, 0, 0, 0]);
             this.setMaterial(x, y, nextWater, height);
           }

@@ -643,6 +643,45 @@ export function Inspector({
                 set({ text: e.target.value, textRuns: undefined })
               }
             />
+            {s.textPath && (
+              <div className="rich-text-runs">
+                <label>
+                  Path start offset{" "}
+                  <b>{Math.round(s.textPath.offset * 100)}%</b>
+                  <input
+                    aria-label="Text path offset"
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={s.textPath.offset}
+                    onChange={(e) =>
+                      set({
+                        textPath: {
+                          ...s.textPath!,
+                          offset: e.target.valueAsNumber,
+                        },
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={s.textPath.reverse}
+                    onChange={(e) =>
+                      set({
+                        textPath: { ...s.textPath!, reverse: e.target.checked },
+                      })
+                    }
+                  />{" "}
+                  Reverse path direction
+                </label>
+                <button onClick={() => set({ textPath: undefined })}>
+                  Detach text path
+                </button>
+              </div>
+            )}
             {!!s.textRuns?.length && (
               <div className="rich-text-runs">
                 <p>
