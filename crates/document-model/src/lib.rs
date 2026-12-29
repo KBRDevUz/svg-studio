@@ -16,6 +16,8 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markers: Option<Vec<Marker>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_area: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub components: Option<Vec<ComponentDefinition>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -631,6 +633,11 @@ impl Document {
         {
             return Err("Unsupported document schema".into());
         }
+        if self.work_area.is_some_and(|[start, end]| {
+            !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start || end > self.duration
+        }) {
+            return Err("Invalid timeline work area".into());
+        }
         let mut definitions = std::collections::HashMap::new();
         let mut total = 0;
         if let Some(components) = &self.components {
@@ -681,6 +688,7 @@ impl Document {
                         fps: 30.,
                         tracks: vec![],
                         markers: None,
+                        work_area: None,
                         components: None,
                     };
                     master.validate()?;
@@ -1005,6 +1013,7 @@ impl Document {
                                 "ease-out",
                                 "ease-in-out",
                                 "hold",
+                                "hold-start",
                                 "smooth",
                                 "custom",
                             ]
@@ -1012,7 +1021,7 @@ impl Document {
                         })
                         || k.bezier
                             .as_ref()
-                            .is_some_and(|v| v.iter().any(|n| !(0.0..=1.0).contains(n)))
+                            .is_some_and(|v| v.iter().enumerate().any(|(i,n)| if i % 2 == 0 { !(0.0..=1.0).contains(n) } else { !(-1.0..=2.0).contains(n) }))
                 })
             {
                 return Err("Invalid track".into());
@@ -1043,6 +1052,9 @@ pub fn ease_value(t: f64, easing: &str, custom: Option<[f64; 4]>) -> f64 {
     if easing == "hold" {
         return 0.0;
     }
+    if easing == "hold-start" {
+        return 1.0;
+    }
     let [x1, y1, x2, y2] = match easing {
         "ease-in" => [0.42, 0.0, 1.0, 1.0],
         "ease-out" => [0.0, 0.0, 0.58, 1.0],
@@ -1067,14 +1079,28 @@ pub fn ease_value(t: f64, easing: &str, custom: Option<[f64; 4]>) -> f64 {
 pub fn interpolate(keys: &[Keyframe], time: f64) -> Option<f64> {
     let mut sorted = keys.to_vec();
     sorted.sort_by(|a, b| a.time.total_cmp(&b.time));
-    let a = sorted
-        .iter()
-        .rfind(|k| k.time <= time)
-        .or_else(|| sorted.first())?;
-    let b = sorted
-        .iter()
-        .find(|k| k.time >= time)
-        .or_else(|| sorted.last())?;
+    // Stable sorting and last-key-wins semantics match the frontend's compiled index.
+    let mut unique: Vec<Keyframe> = Vec::with_capacity(sorted.len());
+    for key in sorted {
+        if let Some(last) = unique.last_mut() {
+            if last.time == key.time {
+                *last = key;
+                continue;
+            }
+        }
+        unique.push(key);
+    }
+    let first = unique.first()?;
+    let last = unique.last()?;
+    if !time.is_finite() || time <= first.time {
+        return Some(first.value);
+    }
+    if time >= last.time {
+        return Some(last.value);
+    }
+    let upper = unique.partition_point(|k| k.time <= time);
+    let a = &unique[upper - 1];
+    let b = &unique[upper];
     if a.time == b.time {
         Some(a.value)
     } else {
@@ -1113,6 +1139,26 @@ mod tests {
         assert_eq!(interpolate(&keys, 3.0), Some(40.0));
     }
     #[test]
+    fn duplicate_timestamps_and_hold_match_frontend() {
+        let keys = [
+            Keyframe { time: 1.0, value: 30.0, easing: None, bezier: None },
+            Keyframe { time: 0.0, value: 10.0, easing: Some("hold".into()), bezier: None },
+            Keyframe { time: 1.0, value: 40.0, easing: None, bezier: None },
+        ];
+        assert_eq!(interpolate(&keys, 0.999), Some(10.0));
+        assert_eq!(interpolate(&keys, 1.0), Some(40.0));
+        assert_eq!(interpolate(&keys, -1.0), Some(10.0));
+    }
+    #[test]
+    fn overshoot_and_reverse_step_are_valid_motion_curves() {
+        assert_eq!(ease_value(0.0, "hold-start", None), 0.0);
+        assert_eq!(ease_value(0.001, "hold-start", None), 1.0);
+        let curve = [0.1, 2.0, 0.4, 2.0];
+        assert!(ease_value(0.5, "custom", Some(curve)) > 1.0);
+        let reversed = [1.0 - curve[2], 1.0 - curve[3], 1.0 - curve[0], 1.0 - curve[1]];
+        assert!((ease_value(0.25, "custom", Some(reversed)) - (1.0 - ease_value(0.75, "custom", Some(curve)))).abs() < 1e-6);
+    }
+    #[test]
     fn reject_untrusted_color() {
         assert!(!color("url(https://evil.example)"));
         assert!(color("#aabbcc"));
@@ -1123,6 +1169,16 @@ mod tests {
         let d = Document::from_json(source).unwrap();
         assert_eq!(d, Document::from_json(&d.to_json().unwrap()).unwrap());
         assert!(Document::from_json(&source.replace("\"version\":1", "\"version\":2")).is_err());
+    }
+    #[test]
+    fn timeline_work_area_round_trip_and_bounds() {
+        let source = r#"{"version":1,"id":"doc","name":"Fixture","boards":[{"id":"art","name":"Artboard","width":800,"height":600,"objects":[]}],"activeBoard":"art","duration":5,"fps":30,"tracks":[],"workArea":[0.125,2.5]}"#;
+        let d = Document::from_json(source).unwrap();
+        assert_eq!(d.work_area, Some([0.125, 2.5]));
+        assert_eq!(d, Document::from_json(&d.to_json().unwrap()).unwrap());
+        for invalid in ["[4,2.5]", "[-1,2.5]", "[0,6]", "[1,1]", "[1]"] {
+            assert!(Document::from_json(&source.replace("[0.125,2.5]", invalid)).is_err());
+        }
     }
     #[test]
     fn live_component_round_trip() {
@@ -1172,3 +1228,4 @@ mod tests {
         assert!(Document::from_json(&invalid.to_string()).is_err());
     }
 }
+

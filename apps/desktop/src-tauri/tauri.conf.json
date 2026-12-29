@@ -22,11 +22,12 @@
         "width": 1440,
         "height": 900,
         "minWidth": 800,
-        "minHeight": 540
+        "minHeight": 540,
+        "decorations": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost https: http://127.0.0.1:* http://localhost:*; worker-src 'self' blob:"
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost https: http://127.0.0.1:* http://localhost:*; worker-src 'self' blob:"
     }
   },
   "bundle": {
@@ -40,6 +41,23 @@
     ],
     "license": "GPL-3.0-only",
     "licenseFile": "../../../LICENSE",
-    "category": "GraphicsAndDesign"
+    "category": "GraphicsAndDesign",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "template": "installer/studio.nsi",
+        "headerImage": "installer/art/nsis-header.bmp",
+        "sidebarImage": "installer/art/nsis-sidebar.bmp",
+        "uninstallerIcon": "icons/icon.ico",
+        "uninstallerHeaderImage": "installer/art/nsis-header.bmp"
+      },
+      "allowDowngrades": false,
+      "wix": {
+        "bannerPath": "installer/art/wix-banner.bmp",
+        "dialogImagePath": "installer/art/wix-dialog.bmp"
+      }
+    },
+    "resources": ["installer/TAURI-LICENSE-MIT.txt"]
   }
 }

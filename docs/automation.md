@@ -16,10 +16,23 @@ Open MCP → MCP connections. Provide the exact Streamable HTTP endpoint and opt
 cargo run -p svgstudio-mcp -- path/to/project.svgstudio
 ```
 
-The stdio server reads and validates the provided project snapshot only. It exposes document/artboard/layer queries, bounds, timeline and typed proposal validation. It does not write the project, expose arbitrary paths, run shell commands, or connect to a live editor. Configure an MCP host to launch the command with an explicit project path. Use the host's standard newline-delimited JSON-RPC stdio transport. Reopen after saving to refresh the snapshot.
+The stdio server reads and validates the provided project snapshot only. Its exact tool vocabulary is:
+- `get_document_info`: ID, name, native version, active board, artboard count, duration, FPS and saved `workArea` (null if absent).
+- `list_artboards` and `list_pages`: native artboard/page mapping, dimensions and layer counts.
+- `list_layers`, `get_object_properties`: bounded active-board layer metadata and selected object geometry/appearance.
+- `get_color_palette` and `get_document_assets`: colors and image metadata (not binary payloads).
+- `propose_operations`: validates 1–100 typed operations, including numeric keyframes, for later user review. It neither applies the operation nor saves the project.
+ It does not write the project, expose arbitrary paths, run shell commands, or connect to a live editor. Configure an MCP host to launch the command with an explicit project path. Use the host's standard newline-delimited JSON-RPC stdio transport. Reopen after saving to refresh the snapshot.
 
 ## Plugin Studio
 
 Open Plugins → Plugin Studio. Install a local .svgplugin ZIP containing manifest.json and module.wasm. Review author, API version and requested capabilities. Enable for the session, then approve each execution. A plugin has no host imports, no arbitrary filesystem/network access, bounded 16 MB linear memory and a two-second worker timeout. Validated document.propose operations require review; rejected proposals never mutate the artwork. Packages are stored locally through IndexedDB and restore disabled. Uninstall removes the package.
 
+The host ABI uses exported `memory`, `alloc(size)`, `run(ptr,length)` and `result_len()`; input and result are bounded UTF-8 JSON (maximum 100,000 bytes/chars as checked by host). Results must conform to the declared permission and operation vocabulary. A successful plugin proposal follows the same validation and review rules as AI edits.
+
 See [the example plugin](../plugins/example-rectangle/README.md) for the current API and WAT source. A future SDK, signing/verification, permission expansion and marketplace require separate security review.
+
+
+## Verification and failure recovery
+
+Use synthetic, non-confidential artwork to test a configured provider. If a service rejects CORS, check the service's permitted origins and endpoint configuration; do not disable browser security. If provider/model availability changes, select another configured model or stop the request. Do not publish API tokens or raw sensitive audit logs. An MCP snapshot does not automatically follow saved edits; restart with the updated file. Plugin failure, timeout or rejected proposal leaves the document unchanged. Native MCP schema/operation tests and browser plugin proposal tests cover local behavior; live third-party service availability is not certified.

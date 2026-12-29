@@ -159,7 +159,7 @@ export function applyOperations(base: Document, ops: Operation[]): Document {
     if (op.type === "keyframe") {
       if (op.time > d.duration) throw Error("Keyframe out of duration");
       const value = { ...target, [op.property]: op.value };
-      d = setKey(d, value, op.property, Math.round(op.time * d.fps) / d.fps);
+      d = setKey(d, value, op.property, op.time);
       continue;
     }
     let next: Shape = target;

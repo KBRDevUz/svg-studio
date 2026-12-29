@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { studioConfirm, studioPrompt } from "./studioDialogs";
+import { StudioSelect, StudioColor } from "./StudioControls";
+import { useMemo, useRef, useState } from "react";
 import { Brush, Download, Upload, Plus } from "lucide-react";
 import { brushPresets, makeBrushStroke } from "./brush";
-import { BrushConfig, isBrushConfig } from "./brushTypes";
+import { BrushConfig, BrushSample, isBrushConfig } from "./brushTypes";
 import { download } from "./format";
 const storage = "svg-studio.custom-brushes.v1";
 const ranges: [keyof BrushConfig, string, number, number, number][] = [
@@ -18,6 +20,37 @@ const ranges: [keyof BrushConfig, string, number, number, number][] = [
   ["smoothing", "Smoothing", 0, 1, 0.05],
   ["grain", "Grain", 0, 1, 0.05],
 ];
+function BrushThumbnail({ preset }: { preset: BrushConfig }) {
+  const p = useMemo(
+    () =>
+      makeBrushStroke(
+        Array.from({ length: 18 }, (_, i) => ({
+          x: i * 6,
+          y: 15 + Math.sin(i / 3) * 6,
+          pressure: 0.4 + i / 30,
+          tilt: 10,
+        })),
+        { ...preset, size: Math.min(22, preset.size) },
+        "#ffffff",
+        42,
+      ),
+    [preset],
+  );
+  return (
+    <svg
+      viewBox={`${p.x} ${p.y} ${p.w} ${p.h}`}
+      preserveAspectRatio="xMidYMid meet"
+      aria-hidden="true"
+    >
+      <path
+        d={p.d}
+        transform={`translate(${p.x} ${p.y})`}
+        fill="currentColor"
+        opacity={preset.opacity}
+      />
+    </svg>
+  );
+}
 export function BrushStudio({
   config,
   setConfig,
@@ -43,6 +76,8 @@ export function BrushStudio({
       return [];
     }
   });
+  const [practice, setPractice] = useState<BrushSample[]>([]);
+  const practiceRef = useRef<BrushSample[]>([]);
   const [category, setCategory] = useState("All"),
     [search, setSearch] = useState("");
   const saveCustom = (items: BrushConfig[]) => {
@@ -60,13 +95,18 @@ export function BrushStudio({
         p.name.toLowerCase().includes(search.toLowerCase()),
     );
   const preview = makeBrushStroke(
-    Array.from({ length: 24 }, (_, i) => ({
-      x: i * 6,
-      y: 30 + Math.sin(i / 5) * 10,
-      pressure: 0.4 + i / 40,
-      tilt: 10,
-    })),
-    { ...config, size: Math.min(config.size, 36) },
+    practice.length
+      ? practice
+      : Array.from({ length: 24 }, (_, i) => ({
+          x: 25 + i * 6,
+          y: 45 + Math.sin(i / 5) * 10,
+          pressure: 0.4 + i / 40,
+          tilt: 10,
+        })),
+    {
+      ...config,
+      size: practice.length ? config.size : Math.min(config.size, 36),
+    },
     color,
     42,
   );
@@ -97,11 +137,7 @@ export function BrushStudio({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <select
-          aria-label="Brush category"
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
-        >
+        <div className="brush-category-row" aria-label="Brush category">
           {[
             "All",
             "Basic",
@@ -110,9 +146,17 @@ export function BrushStudio({
             "Creative",
             "Custom",
           ].map((c) => (
-            <option key={c}>{c}</option>
+            <button
+              type="button"
+              key={c}
+              className={category === c ? "active" : ""}
+              aria-pressed={category === c}
+              onClick={() => setCategory(c)}
+            >
+              {c}
+            </button>
           ))}
-        </select>
+        </div>
         <div className="brush-list">
           {filtered.map((p, i) => (
             <button
@@ -121,27 +165,77 @@ export function BrushStudio({
               title={p.name}
               onClick={() => setConfig({ ...p })}
             >
-              <span
-                className="brush-tip"
-                style={{
-                  width: Math.max(4, Math.min(22, p.size / 3)),
-                  height: Math.max(3, Math.min(22, p.size / 3) * p.aspect),
-                  borderRadius:
-                    p.tip === "round" || p.tip === "oval" ? "50%" : "2px",
-                  transform: "rotate(" + p.angle + "deg)",
-                }}
-              />
+              <BrushThumbnail preset={p} />
               <span>{p.name}</span>
             </button>
           ))}
         </div>
+        {filtered.length === 0 && (
+          <p className="empty-info">No brushes match your search.</p>
+        )}
+        <div className="brush-preview-heading">
+          <label>Stroke test</label>
+          <button
+            type="button"
+            onClick={() => {
+              practiceRef.current = [];
+              setPractice([]);
+            }}
+            disabled={!practice.length}
+          >
+            Reset preview
+          </button>
+        </div>
         <div className="brush-preview">
           <svg
-            viewBox={
-              preview.x + " " + preview.y + " " + preview.w + " " + preview.h
-            }
+            viewBox="0 0 200 90"
             width="100%"
-            height="70"
+            height="100"
+            aria-label="Draw a test stroke"
+            className="brush-practice"
+            onPointerDown={(e) => {
+              const matrix = e.currentTarget.getScreenCTM();
+              if (!matrix) return;
+              const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(
+                matrix.inverse(),
+              );
+              practiceRef.current = [
+                {
+                  x: point.x,
+                  y: point.y,
+                  pressure: e.pointerType === "pen" ? e.pressure : 0.5,
+                  tilt: e.tiltX,
+                },
+              ];
+              setPractice(practiceRef.current);
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              if (
+                !e.currentTarget.hasPointerCapture(e.pointerId) ||
+                practiceRef.current.length >= 1500
+              )
+                return;
+              const matrix = e.currentTarget.getScreenCTM();
+              if (!matrix) return;
+              const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(
+                matrix.inverse(),
+              );
+              practiceRef.current = [
+                ...practiceRef.current,
+                {
+                  x: point.x,
+                  y: point.y,
+                  pressure: e.pointerType === "pen" ? e.pressure : 0.5,
+                  tilt: e.tiltX,
+                },
+              ];
+              setPractice(practiceRef.current);
+            }}
+            onPointerUp={(e) => {
+              if (e.currentTarget.hasPointerCapture(e.pointerId))
+                e.currentTarget.releasePointerCapture(e.pointerId);
+            }}
           >
             <path
               d={preview.d}
@@ -153,7 +247,7 @@ export function BrushStudio({
         </div>
         <label className="inline-field">
           Stroke color{" "}
-          <input
+          <StudioColor
             type="color"
             aria-label="Brush color"
             value={color}
@@ -162,7 +256,7 @@ export function BrushStudio({
         </label>
         <label>
           Tip
-          <select
+          <StudioSelect
             value={config.tip}
             onChange={(e) =>
               setConfig({
@@ -182,12 +276,28 @@ export function BrushStudio({
             ].map((t) => (
               <option key={t}>{t}</option>
             ))}
-          </select>
+          </StudioSelect>
         </label>
         {ranges.map(([key, label, min, max, step]) => (
           <label key={key} className="slider-field">
-            <span>
-              {label} <b>{Number(config[key]).toFixed(step < 1 ? 2 : 0)}</b>
+            <span className="brush-slider-label">
+              {label}
+              <input
+                type="number"
+                aria-label={label + " exact value"}
+                min={min}
+                max={max}
+                step={step}
+                value={Number(config[key])}
+                onChange={(e) => {
+                  const value = e.target.valueAsNumber;
+                  if (Number.isFinite(value) && value >= min && value <= max)
+                    setConfig({
+                      ...config,
+                      [key]: key === "density" ? Math.round(value) : value,
+                    });
+                }}
+              />
             </span>
             <input
               aria-label={label}
@@ -209,10 +319,9 @@ export function BrushStudio({
         )}
         <button
           className="sub-button"
-          onClick={() => {
-            const name = prompt(
-              "Custom brush name",
-              config.name + " copy",
+          onClick={async () => {
+            const name = (
+              await studioPrompt("Custom brush name", config.name + " copy")
             )?.trim();
             if (name) {
               const c = {
@@ -227,6 +336,23 @@ export function BrushStudio({
         >
           <Plus size={14} /> Save custom preset
         </button>
+        {config.category === "Custom" && (
+          <button
+            className="sub-button"
+            onClick={async () => {
+              if (
+                await studioConfirm(
+                  "Remove this custom brush preset from your library?",
+                )
+              ) {
+                saveCustom(custom.filter((p) => p.name !== config.name));
+                setConfig(brushPresets[0]);
+              }
+            }}
+          >
+            Remove custom preset
+          </button>
+        )}
         <button
           className="sub-button"
           onClick={() =>

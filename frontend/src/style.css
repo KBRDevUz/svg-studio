@@ -2324,3 +2324,431 @@ button svg {
   background: repeating-conic-gradient(#999 0% 25%, #bbb 0% 50%) 50% / 12px 12px;
   border-radius: 4px;
 }
+
+/* One scroll surface keeps labels, tracks and playhead aligned at every zoom. */
+.timeline {
+  height: 235px;
+}
+.timeline-toolbar {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  white-space: nowrap;
+}
+.timeline-toolbar > * {
+  flex-shrink: 0;
+}
+.timeline-toolbar .spacer {
+  flex-shrink: 1;
+  min-width: 0;
+}
+.timeline-toolbar input {
+  width: 72px;
+}
+.timeline-toolbar .time-readout {
+  min-width: 105px;
+}
+.timeline-grid {
+  display: flex;
+  flex: none;
+  min-width: 350px;
+  min-height: 100%;
+  align-items: stretch;
+}
+.timeline-content {
+  min-height: 0;
+  display: block;
+}
+.timeline-grid .track-labels {
+  position: sticky;
+  left: 0;
+  z-index: 6;
+  background: var(--panel);
+  width: 175px;
+}
+.timeline-grid .track-body {
+  overflow: visible;
+  margin: 0 12px;
+}
+.timeline-grid .ruler,
+.timeline-grid .keyframe {
+  touch-action: none;
+}
+.timeline-grid .keyframe {
+  cursor: grab;
+  z-index: 2;
+}
+.timeline-grid .keyframe:active {
+  cursor: grabbing;
+}
+.timeline-grid .keyframe:focus-visible,
+.timeline-grid .ruler:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.timeline-grid .key-segment {
+  position: absolute;
+  pointer-events: none;
+  top: 12px;
+  height: 3px;
+  background: var(--accent);
+  opacity: 0.38;
+  border-radius: 2px;
+}
+.timeline-grid .work-range {
+  position: absolute;
+  pointer-events: none;
+  bottom: 0;
+  height: 3px;
+  background: var(--accent);
+}
+.timeline-grid .ruler span {
+  pointer-events: none;
+}
+.timeline-grid .ruler span:last-child {
+  transform: translateX(-100%);
+}
+.timeline:not(.collapsed) .timeline-toolbar {
+  height: auto;
+  min-height: 39px;
+  flex-wrap: wrap;
+  gap: 3px 7px;
+  padding-block: 4px;
+  overflow: visible;
+}
+.timeline:not(.collapsed) .timeline-toolbar .spacer {
+  flex: 1 1 16px;
+}
+
+/* Motion curve and retiming dialogs share the Studio control system. */
+.motion-dialog.studio-confirm {
+  width: min(600px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  overflow: auto;
+}
+.motion-dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+  padding: 12px 16px;
+}
+.motion-dialog header h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.motion-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+.motion-dialog footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+.motion-dialog footer .spacer {
+  flex: 1;
+}
+.motion-curve-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.motion-curve-top .studio-select {
+  width: 145px;
+}
+.motion-curve {
+  width: 100%;
+  height: auto;
+  display: block;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  touch-action: none;
+  max-height: 42vh;
+}
+.motion-curve text {
+  font:
+    10px system-ui,
+    sans-serif;
+  fill: var(--muted);
+}
+.curve-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.curve-axis {
+  stroke: var(--muted);
+  stroke-width: 1;
+  opacity: 0.65;
+}
+.curve-reference {
+  stroke: var(--muted);
+  stroke-dasharray: 4 6;
+  stroke-width: 1;
+  fill: none;
+  opacity: 0.6;
+}
+.curve-line {
+  stroke: var(--accent);
+  stroke-width: 3;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.curve-guide {
+  stroke: var(--accent);
+  stroke-width: 1.4;
+  stroke-dasharray: 3 3;
+  opacity: 0.65;
+}
+.curve-handle {
+  fill: var(--panel);
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  cursor: grab;
+}
+.curve-handle:active {
+  cursor: grabbing;
+}
+.curve-handle:focus-visible {
+  stroke: var(--text);
+  outline: none;
+}
+.curve-sample {
+  stroke: var(--muted);
+  stroke-dasharray: 2 3;
+}
+.curve-preview-dot {
+  fill: var(--text);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.curve-presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.motion-coordinates {
+  display: flex;
+  gap: 8px;
+}
+.motion-coordinates label {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.motion-coordinates input {
+  width: 100%;
+  min-width: 0;
+}
+.motion-sample-label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.motion-sample-label input {
+  flex: 1;
+  min-width: 0;
+}
+.motion-curve-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.motion-curve-stats span {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.motion-curve-stats b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.motion-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.motion-error {
+  color: #ff786f;
+}
+.track-label.selected-track {
+  background: var(--hover);
+  color: var(--accent);
+}
+.motion-dialog.studio-confirm footer {
+  margin-top: 0;
+}
+.motion-dialog.studio-confirm h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.motion-dialog.studio-confirm header button {
+  min-width: 30px;
+  width: 30px;
+}
+.motion-dialog.studio-confirm input {
+  margin: 0;
+}
+.motion-dialog.studio-confirm .motion-check input {
+  width: 16px;
+  flex: none;
+}
+.motion-dialog.studio-confirm .motion-sample-label input {
+  width: auto;
+}
+.geometry-measurements {
+  display: grid;
+  gap: 7px;
+}
+.geometry-measurements > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px;
+}
+.geometry-measurements span,
+.geometry-measurements p {
+  font-size: 10px;
+  color: var(--muted);
+}
+.geometry-measurements b {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.geometry-measurements p {
+  margin: 2px 0;
+  line-height: 1.4;
+}
+
+/* Video export workspace — native modal with Studio controls and live capability checks. */
+.video-export-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.video-export-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.video-export-form label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.video-export-form input,
+.video-export-form .studio-select {
+  width: 100%;
+  min-width: 0;
+}
+.video-export-form .studio-color {
+  width: 100%;
+  min-height: 32px;
+}
+.video-size-fields {
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  min-width: 0;
+}
+.video-size-fields label {
+  flex: 1;
+}
+.video-export-dialog.studio-confirm .video-size-fields button {
+  min-width: 30px;
+  width: 30px;
+  min-height: 30px;
+  flex: none;
+  padding: 4px;
+}
+.video-size-fields button.active {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.video-export-note {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+  align-self: center;
+}
+.video-cap {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.video-cap.ready {
+  color: var(--text);
+  border-color: #479b6c;
+}
+.video-cap.error {
+  color: #eb776e;
+  border-color: #a84e46;
+}
+.video-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.video-progress > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.video-progress progress {
+  width: 100%;
+  height: 9px;
+  border-radius: 6px;
+  overflow: hidden;
+  accent-color: var(--accent);
+}
+.work-area-readout {
+  color: var(--accent);
+  font-size: 10px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 520px) {
+  .video-export-form {
+    grid-template-columns: 1fr;
+  }
+  .video-export-dialog .motion-curve-stats {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.menu-caption {
+  padding: 6px 10px 3px;
+  font-size: 10px;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  margin-top: 3px;
+}

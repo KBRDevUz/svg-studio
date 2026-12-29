@@ -1,3 +1,5 @@
+import { studioConfirm } from "./studioDialogs";
+import { StudioSelect, StudioColor } from "./StudioControls";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import {
   Brush,
@@ -611,8 +613,11 @@ export function RasterPaintStudio({
     <DialogShell
       title={layer ? "Edit raster layer" : "Raster Paint Studio"}
       icon={<Brush size={18} />}
-      close={() => {
-        if (!dirtyRef.current || confirm("Discard unapplied raster changes?"))
+      close={async () => {
+        if (
+          !dirtyRef.current ||
+          (await studioConfirm("Discard unapplied raster changes?"))
+        )
           close();
       }}
       wide
@@ -655,7 +660,7 @@ export function RasterPaintStudio({
           </button>
           <label>
             Zoom{" "}
-            <select
+            <StudioSelect
               aria-label="Paint zoom"
               value={zoom}
               onChange={(e) => setZoom(+e.target.value)}
@@ -665,7 +670,7 @@ export function RasterPaintStudio({
                   {Math.round(v * 100)}%
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </label>
           <div className="spacer" />
           <button
@@ -767,7 +772,7 @@ export function RasterPaintStudio({
           </div>
           <aside className="paint-properties">
             <h3>Tool · {tools.length} available</h3>
-            <select
+            <StudioSelect
               aria-label="Raster tool"
               value={tool}
               onChange={(e) => {
@@ -784,10 +789,10 @@ export function RasterPaintStudio({
                   ))}
                 </optgroup>
               ))}
-            </select>
+            </StudioSelect>
             <label>
               Foreground{" "}
-              <input
+              <StudioColor
                 type="color"
                 aria-label="Paint color"
                 value={color}
@@ -797,7 +802,7 @@ export function RasterPaintStudio({
             {(gradients.includes(tool) || tool === "pattern") && (
               <label>
                 End color{" "}
-                <input
+                <StudioColor
                   type="color"
                   aria-label="Gradient end color"
                   value={secondary}
@@ -1063,7 +1068,7 @@ export function RasterPaintStudio({
                 </label>
                 <label>
                   Blend mode
-                  <select
+                  <StudioSelect
                     aria-label="Raster layer blend"
                     value={active.blend}
                     onChange={(e) =>
@@ -1079,7 +1084,7 @@ export function RasterPaintStudio({
                         {mode}
                       </option>
                     ))}
-                  </select>
+                  </StudioSelect>
                 </label>
                 <label>
                   Layer opacity <b>{Math.round(active.opacity * 100)}%</b>

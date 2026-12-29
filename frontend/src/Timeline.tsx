@@ -1,4 +1,7 @@
-import { useEffect, useState, useRef } from "react";
+import { CurveEditor, RetimeEditor } from "./MotionEditors";
+import { studioPrompt } from "./studioDialogs";
+import { StudioSelect } from "./StudioControls";
+import { useEffect, useState, useRef, type PointerEvent } from "react";
 import {
   Play,
   Pause,
@@ -14,6 +17,8 @@ import {
   Plus,
   StepBack,
   StepForward,
+  Spline,
+  ArrowLeftRight,
 } from "lucide-react";
 import {
   Document,
@@ -24,6 +29,7 @@ import {
   clamp,
   uid,
 } from "./model";
+import { snapTime, stepTime, clampAnimatedValue } from "./timelineMath";
 import { easings, Easing, presets, Bezier } from "./easing";
 type Props = {
   doc: Document;
@@ -38,9 +44,13 @@ type Props = {
   select: (ids: string[]) => void;
   removeKey: (t: Track, time: number) => void;
   setDuration: (seconds: number) => void;
+  autoKey: boolean;
+  setAutoKey: (value: boolean) => void;
   setFps: (fps: number) => void;
   editKey: (t: Track, old: number, key: Keyframe) => void;
   setMarkers: (m: NonNullable<Document["markers"]>) => void;
+  replaceTracks: (old: Track[], next: Track[]) => void;
+  setWorkArea: (range: Document["workArea"]) => void;
 };
 export function Timeline({
   doc,
@@ -55,9 +65,13 @@ export function Timeline({
   select,
   removeKey,
   setDuration,
+  autoKey,
+  setAutoKey,
   setFps,
   editKey,
   setMarkers,
+  replaceTracks,
+  setWorkArea,
 }: Props) {
   const [zoom, setZoom] = useState(1),
     [chosen, setChosen] = useState<{
@@ -65,7 +79,35 @@ export function Timeline({
       property: AnimatedProperty;
       time: number;
     } | null>(null),
-    [draft, setDraft] = useState<Keyframe | null>(null);
+    [draft, setDraft] = useState<Keyframe | null>(null),
+    [speed, setSpeed] = useState(1),
+    [durationDraft, setDurationDraft] = useState(String(doc.duration)),
+    [drag, setDrag] = useState<{
+      track: Track;
+      key: Keyframe;
+      time: number;
+      startX: number;
+    } | null>(null);
+  const dragRef = useRef(drag);
+  const [curveOpen, setCurveOpen] = useState(false),
+    [retimeOpen, setRetimeOpen] = useState(false);
+  const [focusTrack, setFocusTrack] = useState<{
+    id: string;
+    property: AnimatedProperty;
+  } | null>(null);
+  useEffect(() => {
+    setChosen(null);
+    setFocusTrack(null);
+    setCurveOpen(false);
+    setRetimeOpen(false);
+  }, [doc.id, doc.activeBoard]);
+
+  const range = doc.workArea;
+  const start = range ? clamp(range[0], 0, doc.duration) : 0;
+  const end = range ? clamp(range[1], start, doc.duration) : doc.duration;
+  const rangeStart = end > start ? start : 0,
+    rangeEnd = end > start ? end : doc.duration;
+  useEffect(() => setDurationDraft(String(doc.duration)), [doc.duration]);
   const currentTrack = doc.tracks.find(
       (t) =>
         chosen && t.objectId === chosen.id && t.property === chosen.property,
@@ -76,54 +118,75 @@ export function Timeline({
   useEffect(() => {
     if (!playing) return;
     let id = 0,
-      last = performance.now(),
-      t = clock.current;
+      lastShown = -1;
+    const begin = performance.now();
+    const initial =
+      clock.current >= rangeEnd || clock.current < rangeStart
+        ? rangeStart
+        : clock.current;
     function frame(now: number) {
-      t += (now - last) / 1000;
-      last = now;
-      if (t >= doc.duration) {
-        if (loop) t %= doc.duration;
+      let t = initial + ((now - begin) / 1000) * speed;
+      if (t >= rangeEnd) {
+        if (loop) t = rangeStart + ((t - rangeStart) % (rangeEnd - rangeStart));
         else {
-          setTime(doc.duration);
+          setTime(rangeEnd);
           setPlaying(false);
           return;
         }
       }
-      setTime(t);
+      const shown = Math.max(
+        rangeStart,
+        Math.min(
+          rangeEnd,
+          rangeStart + Math.floor((t - rangeStart) * doc.fps + 1e-8) / doc.fps,
+        ),
+      );
+      if (shown !== lastShown) {
+        setTime(shown);
+        lastShown = shown;
+      }
       id = requestAnimationFrame(frame);
     }
     id = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(id);
-  }, [playing, doc.duration, loop]);
+  }, [playing, doc.duration, doc.fps, loop, speed, rangeStart, rangeEnd]);
   useEffect(() => {
     if (currentKey) setDraft({ ...currentKey });
     else setDraft(null);
   }, [currentKey]);
   const objects = activeBoard(doc).objects,
-    tracks = doc.tracks.filter((t) => objects.some((s) => s.id === t.objectId)),
+    names = new Map(objects.map((s) => [s.id, s.name])),
+    tracks = doc.tracks.filter((t) => names.has(t.objectId) && t.keys.length),
     markers = doc.markers ?? [];
-  function seek(n: number) {
+  const focused = tracks.find(
+    (t) => focusTrack?.id === t.objectId && focusTrack.property === t.property,
+  );
+  const nextCurve = currentTrack?.keys
+    .filter((k) => currentKey && k.time > currentKey.time)
+    .sort((a, b) => a.time - b.time)[0];
+  function seek(n: number, exact = false) {
     setPlaying(false);
-    setTime(clamp(n, 0, doc.duration));
+    setTime(
+      exact ? clamp(n, 0, doc.duration) : snapTime(n, doc.fps, doc.duration),
+    );
   }
   function pick(t: Track, k: Keyframe) {
+    setFocusTrack({ id: t.objectId, property: t.property });
     setChosen({ id: t.objectId, property: t.property, time: k.time });
-    seek(k.time);
+    seek(k.time, true);
     select([t.objectId]);
   }
   function saveKey() {
     if (!draft || !currentTrack || !currentKey) return;
-    let value = draft.value;
-    if (currentTrack.property === "opacity") value = clamp(value, 0, 1);
-    else if (["w", "h", "fontSize"].includes(currentTrack.property))
-      value = Math.max(1, value);
-    else if (["radius", "strokeWidth"].includes(currentTrack.property))
-      value = Math.max(0, value);
-    value = clamp(value, -1e7, 1e7);
+    const value = clampAnimatedValue(currentTrack.property, draft.value);
+    if (value === undefined) return;
     const next = {
       ...draft,
       value,
-      time: clamp(Math.round(draft.time * doc.fps) / doc.fps, 0, doc.duration),
+      time:
+        draft.time === currentKey.time
+          ? currentKey.time
+          : snapTime(draft.time, doc.fps, doc.duration),
     };
     editKey(currentTrack, currentKey.time, next);
     setChosen({
@@ -131,8 +194,37 @@ export function Timeline({
       property: currentTrack.property,
       time: next.time,
     });
-    seek(next.time);
+    seek(next.time, true);
   }
+  function pointerTime(
+    e: PointerEvent<HTMLElement>,
+    element = e.currentTarget,
+  ) {
+    const rect = element.getBoundingClientRect();
+    return snapTime(
+      ((e.clientX - rect.left) / rect.width) * doc.duration,
+      doc.fps,
+      doc.duration,
+    );
+  }
+  function moveKey(t: Track, k: Keyframe, nextTime: number) {
+    editKey(t, k.time, { ...k, time: nextTime });
+    setChosen({ id: t.objectId, property: t.property, time: nextTime });
+    select([t.objectId]);
+    seek(nextTime);
+  }
+  function commitDuration() {
+    const v = Number(durationDraft);
+    setDurationDraft(String(doc.duration));
+    if (Number.isFinite(v) && v > 0 && v !== doc.duration)
+      setDuration(clamp(v, 0.01, 3600));
+  }
+  const allTimes = [
+    ...new Set(tracks.flatMap((t) => t.keys.map((k) => k.time))),
+  ].sort((a, b) => a - b);
+  const prevKey = allTimes.findLast((v) => v < time - 1e-8),
+    nextKey = allTimes.find((v) => v > time + 1e-8);
+  const tickCount = Math.min(80, 6 * Math.ceil(zoom));
   return (
     <section className={"timeline " + (!open ? "collapsed" : "")}>
       <div className="timeline-toolbar">
@@ -143,35 +235,120 @@ export function Timeline({
         <button title="Go to start" onClick={() => seek(0)}>
           <SkipBack size={15} />
         </button>
-        <button title="Previous frame" onClick={() => seek(time - 1 / doc.fps)}>
+        <button
+          title="Previous frame"
+          onClick={() => seek(stepTime(time, -1, doc.fps, doc.duration))}
+        >
           <StepBack size={15} />
         </button>
         <button
           title={playing ? "Pause" : "Play"}
           onClick={() => {
-            if (time >= doc.duration) setTime(0);
+            if (!playing && (time >= rangeEnd || time < rangeStart))
+              setTime(rangeStart);
             setPlaying(!playing);
           }}
         >
           {playing ? <Pause size={16} /> : <Play size={16} />}
         </button>
-        <button title="Next frame" onClick={() => seek(time + 1 / doc.fps)}>
+        <button
+          title="Next frame"
+          onClick={() => seek(stepTime(time, 1, doc.fps, doc.duration))}
+        >
           <StepForward size={15} />
         </button>
         <button
           title="Loop playback"
+          aria-pressed={loop}
           className={loop ? "active" : ""}
           onClick={() => setLoop(!loop)}
         >
           <Repeat2 size={15} />
         </button>
         <span className="time-readout">
-          {time.toFixed(2)}s / {Math.round(time * doc.fps)}f
+          {time.toFixed(3)}s · {Math.round(time * doc.fps)}f
         </span>
+        {range && (
+          <span className="work-area-readout" title="Saved work area">
+            {rangeStart.toFixed(3)}–{rangeEnd.toFixed(3)}s
+          </span>
+        )}
+        <button
+          title="Previous keyframe"
+          aria-label="Previous keyframe"
+          disabled={prevKey === undefined}
+          onClick={() => seek(prevKey ?? 0, true)}
+        >
+          ◇‹
+        </button>
+        <button
+          title="Next keyframe"
+          aria-label="Next keyframe"
+          disabled={nextKey === undefined}
+          onClick={() => seek(nextKey ?? doc.duration, true)}
+        >
+          ›◇
+        </button>
+        <button
+          title="Auto-key inspector changes"
+          aria-label="Auto-key inspector changes"
+          aria-pressed={autoKey}
+          className={autoKey ? "active" : ""}
+          onClick={() => setAutoKey(!autoKey)}
+        >
+          <Diamond size={13} fill={autoKey ? "currentColor" : "none"} /> Auto
+        </button>
+        <label>
+          Speed{" "}
+          <StudioSelect
+            aria-label="Playback speed"
+            value={speed}
+            onChange={(e) => setSpeed(Number(e.target.value))}
+          >
+            {[0.25, 0.5, 1, 1.5, 2, 4].map((v) => (
+              <option key={v} value={v}>
+                {v}×
+              </option>
+            ))}
+          </StudioSelect>
+        </label>
+        <button
+          title="Set work area start"
+          aria-label="Set work area start"
+          disabled={time >= doc.duration}
+          onClick={() => {
+            setPlaying(false);
+            setWorkArea([time, time < rangeEnd ? rangeEnd : doc.duration]);
+          }}
+        >
+          In
+        </button>
+        <button
+          title="Set work area end"
+          aria-label="Set work area end"
+          disabled={time <= 0}
+          onClick={() => {
+            setPlaying(false);
+            setWorkArea([time > rangeStart ? rangeStart : 0, time]);
+          }}
+        >
+          Out
+        </button>
+        <button
+          title="Reset work area"
+          aria-label="Reset work area"
+          disabled={!range}
+          onClick={() => {
+            setPlaying(false);
+            setWorkArea(undefined);
+          }}
+        >
+          Reset
+        </button>
         <button
           title="Add marker"
-          onClick={() => {
-            const label = prompt(
+          onClick={async () => {
+            const label = await studioPrompt(
               "Marker label",
               "Marker " + (markers.length + 1),
             );
@@ -181,7 +358,7 @@ export function Timeline({
                   ...markers,
                   {
                     id: uid(),
-                    time: Math.round(time * doc.fps) / doc.fps,
+                    time: snapTime(time, doc.fps, doc.duration),
                     label: label.slice(0, 200),
                   },
                 ].slice(0, 1000),
@@ -189,6 +366,17 @@ export function Timeline({
           }}
         >
           <Flag size={14} />
+        </button>
+        <button
+          title="Retime animation"
+          aria-label="Retime animation"
+          disabled={!tracks.length}
+          onClick={() => {
+            setPlaying(false);
+            setRetimeOpen(true);
+          }}
+        >
+          <ArrowLeftRight size={15} /> Retime
         </button>
         <div className="spacer" />
         <button
@@ -205,27 +393,36 @@ export function Timeline({
         </button>
         <label>
           FPS{" "}
-          <select
+          <StudioSelect
             aria-label="Frame rate"
             value={doc.fps}
             onChange={(e) => setFps(Number(e.target.value))}
           >
-            {[12, 15, 24, 25, 30, 48, 50, 60, 120].map((v) => (
-              <option key={v}>{v}</option>
-            ))}
-          </select>
+            {[...new Set([12, 15, 24, 25, 30, 48, 50, 60, 120, doc.fps])]
+              .sort((a, b) => a - b)
+              .map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+          </StudioSelect>
         </label>
         <label>
           Duration{" "}
           <input
             aria-label="Duration seconds"
             type="number"
-            min={1}
+            min={0.01}
             max={3600}
-            value={doc.duration}
-            onChange={(e) =>
-              setDuration(clamp(e.target.valueAsNumber || 1, 1, 3600))
-            }
+            step="any"
+            value={durationDraft}
+            onChange={(e) => setDurationDraft(e.target.value)}
+            onBlur={commitDuration}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                e.stopPropagation();
+                e.currentTarget.blur();
+              }
+            }}
           />
           s
         </label>
@@ -233,45 +430,87 @@ export function Timeline({
       {open && (
         <>
           <div className="timeline-content">
-            <div className="track-labels">
-              <div className="track-label top">Tracks</div>
-              {tracks.map((t) => (
-                <button
-                  key={t.objectId + t.property}
-                  className="track-label"
-                  onClick={() => select([t.objectId])}
-                >
-                  <Diamond size={12} />
-                  <span>
-                    {objects.find((s) => s.id === t.objectId)?.name} ·{" "}
-                    {t.property}
-                  </span>
-                </button>
-              ))}
-            </div>
-            <div className="track-scroll">
-              <div
-                className="track-body"
-                style={{ minWidth: zoom * 100 + "%" }}
-              >
+            <div
+              className="timeline-grid"
+              style={{ width: `calc(${zoom * 100}% - ${175 * (zoom - 1)}px)` }}
+            >
+              <div className="track-labels">
+                <div className="track-label top">Tracks</div>
+                {tracks.map((t) => (
+                  <button
+                    key={t.objectId + t.property}
+                    className={
+                      "track-label " + (focused === t ? "selected-track" : "")
+                    }
+                    onClick={() => {
+                      setFocusTrack({ id: t.objectId, property: t.property });
+                      select([t.objectId]);
+                    }}
+                  >
+                    <Diamond size={12} />
+                    <span>
+                      {names.get(t.objectId)} · {t.property}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <div className="track-body">
                 <div
                   className="ruler"
+                  role="slider"
+                  tabIndex={0}
+                  aria-label="Timeline playhead"
+                  aria-valuemin={0}
+                  aria-valuemax={doc.duration}
+                  aria-valuenow={time}
                   onPointerDown={(e) => {
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    seek(((e.clientX - rect.left) / rect.width) * doc.duration);
+                    if (e.button !== 0) return;
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    seek(pointerTime(e));
+                  }}
+                  onPointerMove={(e) => {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId))
+                      seek(pointerTime(e));
+                  }}
+                  onKeyDown={(e) => {
+                    if (
+                      ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)
+                    ) {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      seek(
+                        e.key === "Home"
+                          ? 0
+                          : e.key === "End"
+                            ? doc.duration
+                            : stepTime(
+                                time,
+                                e.key === "ArrowLeft" ? -1 : 1,
+                                doc.fps,
+                                doc.duration,
+                              ),
+                      );
+                    }
                   }}
                 >
-                  {Array.from({ length: 6 * Math.ceil(zoom) }, (_, i) => (
+                  {range && (
+                    <div
+                      className="work-range"
+                      style={{
+                        left: (rangeStart / doc.duration) * 100 + "%",
+                        width:
+                          ((rangeEnd - rangeStart) / doc.duration) * 100 + "%",
+                      }}
+                    />
+                  )}
+                  {Array.from({ length: tickCount }, (_, i) => (
                     <span
                       key={i}
                       style={{
-                        left: (i / (6 * Math.ceil(zoom) - 1)) * 100 + "%",
+                        left: (i / (tickCount - 1)) * 100 + "%",
                       }}
                     >
-                      {((i * doc.duration) / (6 * Math.ceil(zoom) - 1)).toFixed(
-                        1,
-                      )}
-                      s
+                      {((i * doc.duration) / (tickCount - 1)).toFixed(1)}s
                     </span>
                   ))}
                 </div>
@@ -288,14 +527,39 @@ export function Timeline({
                     onClick={(e) =>
                       e.altKey
                         ? setMarkers(markers.filter((v) => v.id !== m.id))
-                        : seek(m.time)
+                        : seek(m.time, true)
                     }
                   >
                     <Flag size={12} />
                   </button>
                 ))}
                 {tracks.map((t) => (
-                  <div key={t.objectId + t.property} className="track">
+                  <div
+                    key={t.objectId + t.property}
+                    className="track"
+                    onPointerDown={(e) => {
+                      if (e.target === e.currentTarget && e.button === 0)
+                        seek(pointerTime(e));
+                    }}
+                  >
+                    {t.keys.length > 1 && (
+                      <div
+                        className="key-segment"
+                        style={{
+                          left:
+                            (Math.min(...t.keys.map((k) => k.time)) /
+                              doc.duration) *
+                              100 +
+                            "%",
+                          width:
+                            ((Math.max(...t.keys.map((k) => k.time)) -
+                              Math.min(...t.keys.map((k) => k.time))) /
+                              doc.duration) *
+                              100 +
+                            "%",
+                        }}
+                      />
+                    )}
                     {t.keys.map((k) => (
                       <button
                         key={k.time}
@@ -307,13 +571,94 @@ export function Timeline({
                             ? "chosen"
                             : "")
                         }
-                        style={{ left: (k.time / doc.duration) * 100 + "%" }}
+                        style={{
+                          left:
+                            ((drag?.track === t && drag.key === k
+                              ? drag.time
+                              : k.time) /
+                              doc.duration) *
+                              100 +
+                            "%",
+                        }}
                         title={
                           k.time + "s — click to edit; Alt+click to delete"
                         }
-                        onClick={(e) =>
-                          e.altKey ? removeKey(t, k.time) : pick(t, k)
-                        }
+                        aria-label={`${t.property} keyframe at ${k.time}s`}
+                        onPointerDown={(e) => {
+                          if (e.button !== 0 || e.altKey) return;
+                          e.stopPropagation();
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          const next = {
+                            track: t,
+                            key: k,
+                            time: k.time,
+                            startX: e.clientX,
+                          };
+                          dragRef.current = next;
+                          setDrag(next);
+                        }}
+                        onPointerMove={(e) => {
+                          const d = dragRef.current;
+                          if (
+                            !d ||
+                            !e.currentTarget.hasPointerCapture(e.pointerId) ||
+                            Math.abs(e.clientX - d.startX) < 3
+                          )
+                            return;
+                          const parent = e.currentTarget.parentElement!;
+                          const next = { ...d, time: pointerTime(e, parent) };
+                          dragRef.current = next;
+                          setDrag(next);
+                        }}
+                        onPointerUp={(e) => {
+                          const d = dragRef.current;
+                          dragRef.current = null;
+                          setDrag(null);
+                          if (d && d.time !== k.time) {
+                            e.preventDefault();
+                            moveKey(t, k, d.time);
+                          } else if (d) pick(t, k);
+                        }}
+                        onPointerCancel={() => {
+                          dragRef.current = null;
+                          setDrag(null);
+                        }}
+                        onClick={(e) => {
+                          if (e.altKey) removeKey(t, k.time);
+                          else if (e.detail === 0) pick(t, k);
+                        }}
+                        onKeyDown={(e) => {
+                          if (
+                            [
+                              "Delete",
+                              "Backspace",
+                              "ArrowLeft",
+                              "ArrowRight",
+                              "Home",
+                              "End",
+                            ].includes(e.key)
+                          ) {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            if (["Delete", "Backspace"].includes(e.key))
+                              removeKey(t, k.time);
+                            else
+                              moveKey(
+                                t,
+                                k,
+                                e.key === "Home"
+                                  ? 0
+                                  : e.key === "End"
+                                    ? doc.duration
+                                    : stepTime(
+                                        k.time,
+                                        e.key === "ArrowLeft" ? -1 : 1,
+                                        doc.fps,
+                                        doc.duration,
+                                      ),
+                              );
+                          }
+                        }}
                       >
                         <Diamond size={13} fill="currentColor" />
                       </button>
@@ -357,7 +702,7 @@ export function Timeline({
                   }
                 />
               </label>
-              <select
+              <StudioSelect
                 aria-label="Keyframe easing"
                 value={draft.easing ?? "linear"}
                 onChange={(e) =>
@@ -367,7 +712,7 @@ export function Timeline({
                 {easings.map((e) => (
                   <option key={e}>{e}</option>
                 ))}
-              </select>
+              </StudioSelect>
               {draft.easing === "custom" && (
                 <div className="bezier-fields">
                   {(draft.bezier ?? presets.smooth).map((n, i) => (
@@ -375,8 +720,8 @@ export function Timeline({
                       key={i}
                       type="number"
                       title={"Bezier " + (i + 1)}
-                      min={0}
-                      max={1}
+                      min={i % 2 ? -1 : 0}
+                      max={i % 2 ? 2 : 1}
                       step=".05"
                       value={n}
                       onChange={(e) =>
@@ -385,7 +730,11 @@ export function Timeline({
                           bezier: (draft.bezier ?? presets.smooth).map(
                             (v, j) =>
                               i === j
-                                ? clamp(e.target.valueAsNumber || 0, 0, 1)
+                                ? clamp(
+                                    e.target.valueAsNumber || 0,
+                                    i % 2 ? -1 : 0,
+                                    i % 2 ? 2 : 1,
+                                  )
                                 : v,
                           ) as Bezier,
                         })
@@ -398,11 +747,22 @@ export function Timeline({
                 Apply
               </button>
               <button
+                title="Edit easing curve"
+                aria-label="Edit easing curve"
+                disabled={!nextCurve}
+                onClick={() => {
+                  setPlaying(false);
+                  setCurveOpen(true);
+                }}
+              >
+                <Spline size={15} /> Curve
+              </button>
+              <button
                 title="Duplicate key at playhead"
                 onClick={() => {
                   const next = {
                     ...currentKey,
-                    time: Math.round(time * doc.fps) / doc.fps,
+                    time: snapTime(time, doc.fps, doc.duration),
                   };
                   editKey(currentTrack, -1, next);
                   setChosen({
@@ -423,6 +783,33 @@ export function Timeline({
             </div>
           )}
         </>
+      )}
+      {curveOpen && currentKey && currentTrack && nextCurve && (
+        <CurveEditor
+          value={currentKey}
+          next={nextCurve}
+          property={currentTrack.property}
+          close={() => setCurveOpen(false)}
+          apply={(key) => {
+            editKey(currentTrack, currentKey.time, key);
+            setCurveOpen(false);
+          }}
+        />
+      )}
+      {retimeOpen && tracks.length > 0 && (
+        <RetimeEditor
+          tracks={focused ? [focused] : []}
+          allTracks={tracks}
+          duration={doc.duration}
+          fps={doc.fps}
+          time={time}
+          close={() => setRetimeOpen(false)}
+          apply={(old, next) => {
+            replaceTracks(old, next);
+            setChosen(null);
+            setRetimeOpen(false);
+          }}
+        />
       )}
     </section>
   );

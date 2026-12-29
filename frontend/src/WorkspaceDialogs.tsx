@@ -1,3 +1,5 @@
+import { studioConfirm, studioPrompt } from "./studioDialogs";
+import { StudioSelect } from "./StudioControls";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Search,
@@ -217,7 +219,7 @@ export function PreferencesDialog({
             <b>Theme</b>
             <small>Editor chrome and panels</small>
           </div>
-          <select
+          <StudioSelect
             aria-label="Workspace theme"
             value={prefs.theme}
             onChange={(e) =>
@@ -226,7 +228,7 @@ export function PreferencesDialog({
           >
             <option value="dark">Graphite dark</option>
             <option value="light">Light</option>
-          </select>
+          </StudioSelect>
         </div>
         <div className="settings-row">
           <div>
@@ -237,7 +239,7 @@ export function PreferencesDialog({
               automatic CPU fallback.
             </small>
           </div>
-          <select
+          <StudioSelect
             aria-label="Viewport renderer"
             value={prefs.renderer}
             onChange={(e) =>
@@ -248,7 +250,7 @@ export function PreferencesDialog({
             <option value="canvas">Canvas2D</option>
             <option value="gpu">GPU · WebGL2</option>
             <option value="webgpu">GPU · WebGPU</option>
-          </select>
+          </StudioSelect>
         </div>
         <h3>Layout</h3>
         <div className="settings-row">
@@ -470,7 +472,7 @@ export function ProjectHub({
                 title={"Forget " + p.name}
                 onClick={async () => {
                   if (
-                    confirm(
+                    await studioConfirm(
                       "Remove local history snapshot? Downloaded files are not deleted.",
                     )
                   ) {
@@ -590,8 +592,11 @@ export function AssetStudio({
             <button
               className="primary-button"
               disabled={!selection.length}
-              onClick={() => {
-                const name = prompt("Asset name", primary?.name ?? "Asset");
+              onClick={async () => {
+                const name = await studioPrompt(
+                  "Asset name",
+                  primary?.name ?? "Asset",
+                );
                 if (name)
                   try {
                     persist({
@@ -612,8 +617,8 @@ export function AssetStudio({
             <button
               className="primary-button"
               disabled={!primary}
-              onClick={() => {
-                const name = prompt(
+              onClick={async () => {
+                const name = await studioPrompt(
                   "Style token name",
                   primary?.name ?? "Style",
                 );

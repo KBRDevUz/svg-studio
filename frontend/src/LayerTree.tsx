@@ -1,3 +1,4 @@
+import { studioPrompt } from "./studioDialogs";
 import { useState } from "react";
 import {
   ChevronDown,
@@ -128,8 +129,8 @@ export function LayerTree({
     const allHidden = shapes.every((s) => s.hidden),
       allLocked = shapes.every((s) => s.locked),
       open = !collapsed.has(n.id) || !!query;
-    function rename() {
-      const name = prompt("Group name", n.name)?.trim();
+    async function rename() {
+      const name = (await studioPrompt("Group name", n.name))?.trim();
       if (name)
         apply(
           objects.map((s) => ({

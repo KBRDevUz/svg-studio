@@ -1,6 +1,13 @@
-import { parseSvgPath } from "./svgPath";
+import {
+  animationIndex,
+  sampleKeys,
+  normalizeKeys,
+  snapTime,
+  clampAnimatedValue,
+} from "./timelineMath";
+import { parseSvgPath, type Subpath } from "./svgPath";
 import { validateRasterStack, type RasterStackData } from "./rasterStack";
-import { ease, easings, type Easing, type Bezier } from "./easing";
+import { easings, type Easing, type Bezier } from "./easing";
 import { isBrushStroke, type BrushStroke } from "./brushTypes";
 export type Point = {
   x: number;
@@ -258,6 +265,7 @@ export type Document = {
   fps: number;
   tracks: Track[];
   markers?: { id: string; time: number; label: string }[];
+  workArea?: [number, number];
   components?: ComponentDefinition[];
 };
 export const uid = () =>
@@ -311,17 +319,20 @@ export function newDocument(): Document {
 }
 export const activeBoard = (d: Document) =>
   d.boards.find((b) => b.id === d.activeBoard)!;
-export const replaceObjects = (d: Document, objects: Shape[]): Document => ({
-  ...d,
-  boards: d.boards.map((b) => (b.id === d.activeBoard ? { ...b, objects } : b)),
-  tracks: d.tracks.filter(
-    (t) =>
-      d.boards.some(
-        (b) =>
-          b.id !== d.activeBoard && b.objects.some((s) => s.id === t.objectId),
-      ) || objects.some((s) => s.id === t.objectId),
-  ),
-});
+export function replaceObjects(d: Document, objects: Shape[]): Document {
+  const ids = new Set(objects.map((s) => s.id));
+  for (const board of d.boards)
+    if (board.id !== d.activeBoard)
+      for (const s of board.objects) ids.add(s.id);
+  const tracks = d.tracks.filter((t) => ids.has(t.objectId));
+  return {
+    ...d,
+    boards: d.boards.map((b) =>
+      b.id === d.activeBoard ? { ...b, objects } : b,
+    ),
+    tracks: tracks.length === d.tracks.length ? d.tracks : tracks,
+  };
+}
 export function polygonPoints(w: number, h: number, count = 6, star = false) {
   const n = star ? count * 2 : count;
   return Array.from({ length: n }, (_, i) => {
@@ -393,6 +404,18 @@ export function pathFromPoints(points: Point[], closed = false): Shape {
   };
 }
 export function resize(s: Shape, w: number, h: number): Shape {
+  if (s.w === w && s.h === h) return { ...s };
+  const sx = w / (s.w || 1),
+    sy = h / (s.h || 1);
+  const scalePoint = (p: Point): Point => ({
+    ...p,
+    x: p.x * sx,
+    y: p.y * sy,
+    ...(p.inX !== undefined ? { inX: p.inX * sx } : {}),
+    ...(p.inY !== undefined ? { inY: p.inY * sy } : {}),
+    ...(p.outX !== undefined ? { outX: p.outX * sx } : {}),
+    ...(p.outY !== undefined ? { outY: p.outY * sy } : {}),
+  });
   return {
     ...s,
     w,
@@ -401,30 +424,12 @@ export function resize(s: Shape, w: number, h: number): Shape {
       ? {
           regions: s.regions.map((p) =>
             p.map((r) =>
-              r.map(
-                ([x, y]) => [(x * w) / s.w, (y * h) / s.h] as [number, number],
-              ),
+              r.map(([x, y]) => [x * sx, y * sy] as [number, number]),
             ),
           ),
         }
       : {}),
-    points: s.points.map((p) => ({
-      ...p,
-      x: (p.x * w) / Math.max(1, s.w),
-      y: (p.y * h) / Math.max(1, s.h),
-      ...(p.inX !== undefined
-        ? {
-            inX: (p.inX * w) / Math.max(1, s.w),
-            inY: ((p.inY ?? 0) * h) / Math.max(1, s.h),
-          }
-        : {}),
-      ...(p.outX !== undefined
-        ? {
-            outX: (p.outX * w) / Math.max(1, s.w),
-            outY: ((p.outY ?? 0) * h) / Math.max(1, s.h),
-          }
-        : {}),
-    })),
+    points: s.points.map(scalePoint),
   };
 }
 export const clamp = (n: number, min: number, max: number) =>
@@ -827,7 +832,9 @@ export function parseDocument(raw: string): Document {
             (!Array.isArray(k.bezier) ||
               k.bezier.length !== 4 ||
               !k.bezier.every(num) ||
-              k.bezier.some((v) => v < 0 || v > 1))),
+              k.bezier.some((v, i) =>
+                i % 2 ? v < -1 || v > 2 : v < 0 || v > 1,
+              ))),
       )
     )
       throw Error("Invalid animation track");
@@ -847,6 +854,16 @@ export function parseDocument(raw: string): Document {
       ))
   )
     throw Error("Invalid timeline markers");
+  if (
+    d.workArea !== undefined &&
+    (!Array.isArray(d.workArea) ||
+      d.workArea.length !== 2 ||
+      !d.workArea.every(num) ||
+      d.workArea[0] < 0 ||
+      d.workArea[1] <= d.workArea[0] ||
+      d.workArea[1] > Number(d.duration))
+  )
+    throw Error("Invalid timeline work area");
   const definitions = new Map<string, Map<string, Set<string>>>();
   if (d.components !== undefined) {
     if (!Array.isArray(d.components) || d.components.length > 128)
@@ -971,57 +988,113 @@ export function parseDocument(raw: string): Document {
     }
   return d as unknown as Document;
 }
+const rawMotionPaths = new WeakMap<Shape, Subpath[] | null>();
+function scaledMotionPath(s: Shape, w: number, h: number): string | undefined {
+  if (!s.d || (w === s.w && h === s.h)) return s.d;
+  let paths = rawMotionPaths.get(s);
+  if (paths === undefined) {
+    try {
+      paths = parseSvgPath(s.d);
+    } catch {
+      paths = null;
+    }
+    rawMotionPaths.set(s, paths);
+  }
+  if (!paths?.length) return undefined;
+  // Keep the source path immutable; the evaluated frame has transformed local
+  // Béziers (arcs are converted by the existing SVG parser).
+  return paths
+    .map((p) =>
+      pathData(
+        resize(
+          {
+            ...s,
+            d: "",
+            regions: undefined,
+            points: p.points,
+            closed: p.closed,
+          },
+          w,
+          h,
+        ),
+      ),
+    )
+    .join(" ");
+}
 export function interpolated(s: Shape, tracks: Track[], time: number): Shape {
-  let out = { ...s };
-  for (const t of tracks.filter((t) => t.objectId === s.id)) {
-    const keys = [...t.keys].sort((a, b) => a.time - b.time);
-    if (!keys.length) continue;
-    const a = keys.findLast((k) => k.time <= time) ?? keys[0],
-      b = keys.find((k) => k.time >= time) ?? keys[keys.length - 1];
+  const properties = animationIndex(tracks).get(s.id);
+  if (!properties) return s;
+  const values: Partial<Shape> = {};
+  let changed = false;
+  for (const [property, keys] of properties) {
+    const sampled = sampleKeys(keys, time);
     const value =
-      a.time === b.time
-        ? a.value
-        : a.value +
-          (b.value - a.value) *
-            ease((time - a.time) / (b.time - a.time), a.easing, a.bezier);
-    out[t.property] = value;
+      sampled === undefined ? undefined : clampAnimatedValue(property, sampled);
+    if (value === undefined || value === s[property]) continue;
+    values[property] = value;
+    changed = true;
   }
-  if (!s.d && (out.w !== s.w || out.h !== s.h)) {
-    const scaled = resize(s, out.w, out.h);
-    out = { ...out, points: scaled.points, regions: scaled.regions };
-  } else if (s.d) {
-    out.w = s.w;
-    out.h = s.h;
+  if (!changed) return s;
+  const w = values.w ?? s.w,
+    h = values.h ?? s.h;
+  const raw = scaledMotionPath(s, w, h);
+  if (s.d && raw === undefined) {
+    // Invalid legacy raw paths should not crash playback or move their center.
+    delete values.w;
+    delete values.h;
   }
-  return out;
+  const scaled = resize(s, values.w ?? s.w, values.h ?? s.h);
+  return {
+    ...scaled,
+    ...values,
+    ...(raw !== undefined ? { d: raw } : {}),
+    ...(values.fontSize !== undefined && s.textRuns?.length
+      ? {
+          textRuns: s.textRuns.map((run) => ({
+            ...run,
+            fontSize: clamp(
+              (run.fontSize * values.fontSize!) / Math.max(1, s.fontSize),
+              1,
+              1e7,
+            ),
+          })),
+        }
+      : {}),
+  };
 }
 export function setKey(
   d: Document,
   s: Shape,
-  property: Track["property"],
+  property: AnimatedProperty,
   time: number,
 ): Document {
+  const at = snapTime(time, d.fps, d.duration);
+  const value = clampAnimatedValue(property, s[property]);
+  if (value === undefined) return d;
   const old = d.tracks.find(
     (t) => t.objectId === s.id && t.property === property,
   );
-  const keys = [
-    ...(old?.keys ?? []).filter((k) => k.time !== time),
-    {
-      time,
-      value: s[property],
-      easing: old?.keys.find((k) => k.time === time)?.easing ?? "linear",
-      bezier: old?.keys.find((k) => k.time === time)?.bezier,
-    },
-  ].sort((a, b) => a.time - b.time);
+  if (old) {
+    const previous = old.keys.find((k) => Math.abs(k.time - at) < 1e-8);
+    return updateKey(d, s.id, property, previous?.time ?? -1, {
+      ...previous,
+      time: at,
+      value,
+      easing: previous?.easing ?? "linear",
+    });
+  }
   return {
     ...d,
     tracks: [
-      ...d.tracks.filter((t) => t !== old),
-      { objectId: s.id, property, keys },
+      ...d.tracks,
+      {
+        objectId: s.id,
+        property,
+        keys: [{ time: at, value, easing: "linear" }],
+      },
     ],
   };
 }
-
 export function updateKey(
   d: Document,
   objectId: string,
@@ -1029,22 +1102,23 @@ export function updateKey(
   originalTime: number,
   key: Keyframe,
 ): Document {
-  const time = clamp(Math.round(key.time * d.fps) / d.fps, 0, d.duration);
+  const time =
+    key.time === originalTime && key.time >= 0 && key.time <= d.duration
+      ? key.time
+      : snapTime(key.time, d.fps, d.duration);
+  const value = clampAnimatedValue(property, key.value);
+  if (value === undefined || !Number.isFinite(key.time)) return d;
   return {
     ...d,
-    tracks: d.tracks.map((t) =>
-      t.objectId === objectId && t.property === property
-        ? {
-            ...t,
-            keys: [
-              ...t.keys.filter(
-                (k) =>
-                  k.time !== originalTime && Math.abs(k.time - time) > 1e-7,
-              ),
-              { ...key, time },
-            ].sort((a, b) => a.time - b.time),
-          }
-        : t,
-    ),
+    tracks: d.tracks.map((t) => {
+      if (t.objectId !== objectId || t.property !== property) return t;
+      const keys = normalizeKeys([
+        ...t.keys.filter(
+          (k) => k.time !== originalTime && Math.abs(k.time - time) > 1e-8,
+        ),
+        { ...key, time, value },
+      ]);
+      return keys.length > 10000 ? t : { ...t, keys };
+    }),
   };
 }

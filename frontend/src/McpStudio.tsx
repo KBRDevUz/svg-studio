@@ -1,3 +1,5 @@
+import { studioConfirm } from "./studioDialogs";
+import { StudioSelect } from "./StudioControls";
 import { useState, useRef, useEffect } from "react";
 import { Cable, X, RefreshCw, Play, Download } from "lucide-react";
 import { McpClient, McpTool, McpAudit } from "./mcp";
@@ -39,12 +41,12 @@ export function McpStudio({ close }: { close: () => void }) {
     try {
       const url = safeEndpoint(address);
       if (
-        !confirm(
+        !(await studioConfirm(
           "Connect to " +
             url.origin +
             url.pathname +
             "? The server receives your token if supplied. No document content is transmitted.",
-        )
+        ))
       )
         return;
       setBusy(true);
@@ -77,13 +79,13 @@ export function McpStudio({ close }: { close: () => void }) {
       )
         throw Error("Arguments must be a JSON object under 100 KB");
       if (
-        !confirm(
+        !(await studioConfirm(
           "Send explicitly entered " +
             kind +
             " request to " +
             safeEndpoint(address).origin +
             "? Remote operations may have side effects. No project data is attached automatically.",
-        )
+        ))
       )
         return;
       setBusy(true);
@@ -232,7 +234,7 @@ export function McpStudio({ close }: { close: () => void }) {
                 </button>
               ))}
             </div>
-            <select
+            <StudioSelect
               aria-label="MCP capability"
               value={selected}
               onChange={(e) => setSelected(e.target.value)}
@@ -243,7 +245,7 @@ export function McpStudio({ close }: { close: () => void }) {
                   {o.label}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
             {tool && kind === "tools" && (
               <>
                 <p>{tool.description}</p>

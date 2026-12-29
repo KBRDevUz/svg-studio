@@ -1,3 +1,4 @@
+import { StudioSelect } from "./StudioControls";
 import { useState } from "react";
 import {
   Box,
@@ -149,7 +150,7 @@ export function ComponentStudio({
             <>
               <label>
                 Variant
-                <select
+                <StudioSelect
                   aria-label="Library component variant"
                   value={v.id}
                   onChange={(e) => setVariant(e.target.value)}
@@ -159,7 +160,7 @@ export function ComponentStudio({
                       {v.name}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </label>
               <button
                 className="primary"
@@ -205,7 +206,7 @@ export function ComponentStudio({
               </p>
               <label>
                 Instance variant
-                <select
+                <StudioSelect
                   aria-label="Instance variant"
                   value={link.variantId}
                   onChange={(e) =>
@@ -221,7 +222,7 @@ export function ComponentStudio({
                       {v.name}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </label>
               <h3>Responsive layer constraints</h3>
               <p className="component-empty">
@@ -231,7 +232,7 @@ export function ComponentStudio({
               <div className="component-dimensions">
                 <label>
                   Horizontal
-                  <select
+                  <StudioSelect
                     aria-label="Horizontal constraint"
                     value={constraint?.horizontal ?? "scale"}
                     onChange={(e) =>
@@ -244,11 +245,11 @@ export function ComponentStudio({
                     {constraintModes.map((m) => (
                       <option key={m}>{m}</option>
                     ))}
-                  </select>
+                  </StudioSelect>
                 </label>
                 <label>
                   Vertical
-                  <select
+                  <StudioSelect
                     aria-label="Vertical constraint"
                     value={constraint?.vertical ?? "scale"}
                     onChange={(e) =>
@@ -261,7 +262,7 @@ export function ComponentStudio({
                     {constraintModes.map((m) => (
                       <option key={m}>{m}</option>
                     ))}
-                  </select>
+                  </StudioSelect>
                 </label>
               </div>
               <div className="component-dimensions">

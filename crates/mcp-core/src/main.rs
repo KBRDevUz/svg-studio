@@ -24,7 +24,7 @@ fn result_text(v: Value) -> Value {
     json!({"content":[{"type":"text","text":v.to_string()}]})
 }
 fn summary(d: &Document) -> Value {
-    json!({"id":d.id,"name":d.name,"version":d.version,"activeBoard":d.active_board,"artboardCount":d.boards.len(),"duration":d.duration,"fps":d.fps})
+    json!({"id":d.id,"name":d.name,"version":d.version,"activeBoard":d.active_board,"artboardCount":d.boards.len(),"duration":d.duration,"fps":d.fps,"workArea":d.work_area})
 }
 fn inspect(d: &Document, name: &str, a: &Value) -> Result<Value, String> {
     let b = d
@@ -234,6 +234,13 @@ mod tests {
         assert!(v["result"]["tools"].as_array().unwrap().len() > 5)
     }
     #[test]
+    fn summary_includes_saved_work_area() {
+        let mut d = fixture();
+        assert!(summary(&d)["workArea"].is_null());
+        d.work_area = Some([0.5, 2.5]);
+        assert_eq!(summary(&d)["workArea"], json!([0.5, 2.5]));
+    }
+    #[test]
     fn rejects_arbitrary_command() {
         assert!(validate_op(&fixture(), &json!({"type":"exec","command":"bad"})).is_err())
     }
@@ -245,3 +252,4 @@ mod tests {
         assert!(d.boards[0].objects.is_empty())
     }
 }
+

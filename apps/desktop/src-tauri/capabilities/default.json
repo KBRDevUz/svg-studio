@@ -1,6 +1,13 @@
 {
   "identifier": "main-window",
-  "description": "Main editor with no filesystem or network plugin capabilities.",
+  "description": "Main editor and its own window chrome, with no filesystem or network plugin capabilities.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-minimize",
+    "core:window:allow-close",
+    "core:window:allow-is-maximized"
+  ]
 }

@@ -1,3 +1,10 @@
+import { VideoExportDialog } from "./VideoExportDialog";
+import type { VideoFormat } from "./videoExport";
+import { cloneAnimationTracks, trackSpan } from "./timelineOps";
+import { WindowChrome } from "./WindowChrome";
+import { studioConfirm, studioPrompt } from "./studioDialogs";
+import { studioDialogOpen } from "./studioDialogs";
+import { StudioSelect } from "./StudioControls";
 import { attachTextPath } from "./textPath";
 import { applyAlphaMask } from "./alphaMask";
 import { ComponentStudio } from "./ComponentStudio";
@@ -71,6 +78,8 @@ import {
   resize,
   setKey,
   updateKey,
+  interpolated,
+  animatedProperties,
   Track,
   clamp,
 } from "./model";
@@ -119,7 +128,7 @@ import { ColorStudio } from "./ColorStudio";
 import { importSketch, type CompatibilityReport } from "./sketch";
 import { SketchReport } from "./SketchReport";
 import { imageObject } from "./images";
-import { animatedSvg, exportPngSequence } from "./animationExport";
+import { animatedSvg, exportPngSequence, exportGif } from "./animationExport";
 import { AIStudio, type AISession } from "./AIStudio";
 import { McpStudio } from "./McpStudio";
 import { PluginStudio } from "./PluginStudio";
@@ -220,6 +229,7 @@ export default function App() {
     [playing, setPlaying] = useState(false),
     [loop, setLoop] = useState(true),
     [preview, setPreview] = useState(false),
+    [autoKey, setAutoKey] = useState(false),
     [light, setLight] = useState(prefs.theme === "light"),
     [menu, setMenu] = useState(""),
     [notice, setNotice] = useState(""),
@@ -233,6 +243,7 @@ export default function App() {
       null,
     ),
     [exporting, setExporting] = useState(false),
+    [videoDialog, setVideoDialog] = useState<VideoFormat | null>(null),
     [aiOpen, setAiOpen] = useState(false),
     [mcpOpen, setMcpOpen] = useState(false),
     [pluginsOpen, setPluginsOpen] = useState(false),
@@ -243,12 +254,18 @@ export default function App() {
     });
   const file = useRef<HTMLInputElement>(null),
     noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
-    primary = b.objects.find((s) => s.id === selected[0]);
+    primary = b.objects.find((s) => s.id === selected[0]),
+    inspected =
+      primary && preview && autoKey
+        ? interpolated(primary, doc.tracks, time)
+        : primary;
+  const exportAbort = useRef<AbortController | null>(null);
   const latestDoc = useRef(doc);
   const recoveryFailedRevision = useRef<Document | null>(null);
   latestDoc.current = doc;
   const previousTool = useRef<Tool | null>(null),
-    clipboard = useRef<Shape[]>([]);
+    clipboard = useRef<Shape[]>([]),
+    clipboardTracks = useRef<Track[]>([]);
   const modalOpen =
     palette ||
     hub ||
@@ -260,7 +277,8 @@ export default function App() {
     pluginsOpen ||
     !!sketchReport ||
     !!rasterPaint ||
-    componentsOpen;
+    componentsOpen ||
+    !!videoDialog;
   useEffect(() => {
     savePreferences({
       ...prefs,
@@ -279,6 +297,7 @@ export default function App() {
   }
   function activateTool(t: Tool) {
     setTool(t);
+    setPlaying(false);
     setPreview(false);
     if (t === "brush") {
       setStudio("brush");
@@ -298,8 +317,35 @@ export default function App() {
     setSaved(false);
   };
   const objects = (next: Shape[]) => apply(replaceObjects(doc, next));
-  const patch = (s: Shape) =>
+  const patch = (s: Shape) => {
+    if (playing) {
+      flash("Pause playback before editing");
+      return;
+    }
+    if (preview && autoKey && inspected && primary && s.id === primary.id) {
+      let next = doc;
+      for (const property of animatedProperties) {
+        if (s[property] !== inspected[property]) {
+          // Auto-key creates a starting key so a first edit at a later frame
+          // does not retroactively change all the earlier frames.
+          if (
+            time > 0 &&
+            !next.tracks.some(
+              (t) =>
+                t.objectId === s.id && t.property === property && t.keys.length,
+            )
+          ) {
+            next = setKey(next, primary, property, 0);
+          }
+          next = setKey(next, s, property, time);
+        }
+      }
+      if (next !== doc) apply(next);
+      else flash("Exit animation preview to edit non-animated properties");
+      return;
+    }
     objects(b.objects.map((o) => (o.id === s.id ? s : o)));
+  };
   const patchBoard = (p: Partial<typeof b>) =>
     apply({
       ...doc,
@@ -320,12 +366,13 @@ export default function App() {
     if (doc !== d && doc.boards.some((b) => b.objects.length))
       void archiveProject(doc).catch(() => {});
     setHistory(history(d));
+    setAutoKey(false);
     select([]);
     setTime(0);
     setPlaying(false);
     setPreview(false);
     setFitSignal((i) => i + 1);
-    setSaved(true);
+    setSaved(false);
   }
   useEffect(() => {
     if (recoveryReady) return;
@@ -358,7 +405,24 @@ export default function App() {
   useEffect(() => {
     if (!recoveryReady || doc === recoveryFailedRevision.current) return;
     let live = true;
+    setSaved(false);
+    // Flush the current small document synchronously before reload/navigation.
+    // Large snapshots still use the existing IndexedDB recovery path.
+    const flush = () => {
+      if (latestDoc.current !== doc) return;
+      try {
+        localStorage.setItem(STORAGE, JSON.stringify(doc));
+      } catch {
+        /* IndexedDB fallback is asynchronous. */
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onVisibility);
     const timer = setTimeout(async () => {
+      if (latestDoc.current !== doc) return;
       const raw = JSON.stringify(doc);
       try {
         localStorage.setItem(STORAGE, raw);
@@ -378,6 +442,8 @@ export default function App() {
     return () => {
       live = false;
       clearTimeout(timer);
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [doc, recoveryReady]);
   useEffect(() => {
@@ -495,30 +561,59 @@ export default function App() {
       setExporting(false);
     }
   }
-  function exportAnimated() {
-    const out = animatedSvg(doc);
+  function openVideo(format: VideoFormat = "webm") {
+    if (exporting) return;
+    setPlaying(false);
+    setVideoDialog(format);
+  }
+  async function exportAnimated(work = false) {
+    const range = work ? doc.workArea : undefined;
+    if (work && !range) return;
+    let out: ReturnType<typeof animatedSvg>;
+    try {
+      out = animatedSvg(doc, { loop, range });
+    } catch (e) {
+      flash(String(e));
+      return;
+    }
     if (
       out.warnings.length &&
-      !confirm(out.warnings.join("\n") + "\nContinue?")
+      !(await studioConfirm(out.warnings.join("\n") + "\nContinue?"))
     )
       return;
     download(
-      doc.name + "-animated.svg",
+      doc.name + (work ? "-work-animated.svg" : "-animated.svg"),
       new Blob([out.markup], { type: "image/svg+xml" }),
     );
     flash("Animated SVG exported");
   }
-  async function frames() {
+  async function frames(format: "png" | "gif" = "png", work = false) {
+    const range = work ? doc.workArea : undefined;
+    if (work && !range) return;
     if (exporting) return;
+    if (
+      format === "gif" &&
+      !(await studioConfirm(
+        "GIF uses adaptive 256-color frames, binary transparency and at most 50 fps. Continue?",
+      ))
+    )
+      return;
     setExporting(true);
+    const controller = new AbortController();
+    exportAbort.current = controller;
+    const progress = (n: number, total: number) =>
+      flash("Rendering " + n + "/" + total);
     try {
-      await exportPngSequence(doc, (n, total) =>
-        flash("Rendering " + n + "/" + total),
+      if (format === "gif")
+        await exportGif(doc, loop, progress, controller.signal, range);
+      else await exportPngSequence(doc, progress, controller.signal, range);
+      flash(
+        format === "gif" ? "Animated GIF exported" : "PNG sequence exported",
       );
-      flash("PNG sequence exported");
     } catch (e) {
       flash(String(e));
     } finally {
+      exportAbort.current = null;
       setExporting(false);
     }
   }
@@ -529,22 +624,30 @@ export default function App() {
   };
   function duplicate() {
     const groupIds = new Map<string, string>();
-    const copies = b.objects
-      .filter((s) => selected.includes(s.id) && !s.locked)
-      .map((s) => ({
-        ...s,
-        id: uid(),
-        name: s.name + " copy",
-        component: undefined,
-        groupPath: s.groupPath?.map((g) => {
-          if (!groupIds.has(g.id)) groupIds.set(g.id, uid());
-          return { ...g, id: groupIds.get(g.id)! };
-        }),
-        x: s.x + 18,
-        y: s.y + 18,
-      }));
+    const original = b.objects.filter(
+      (s) => selected.includes(s.id) && !s.locked,
+    );
+    const copies = original.map((s) => ({
+      ...s,
+      id: uid(),
+      name: s.name + " copy",
+      component: undefined,
+      groupPath: s.groupPath?.map((g) => {
+        if (!groupIds.has(g.id)) groupIds.set(g.id, uid());
+        return { ...g, id: groupIds.get(g.id)! };
+      }),
+      x: s.x + 18,
+      y: s.y + 18,
+    }));
     if (copies.length) {
-      objects([...b.objects, ...copies]);
+      const next = replaceObjects(doc, [...b.objects, ...copies]);
+      apply({
+        ...next,
+        tracks: [
+          ...next.tracks,
+          ...cloneAnimationTracks(doc.tracks, original, copies),
+        ],
+      });
       select(copies.map((s) => s.id));
     }
   }
@@ -693,12 +796,16 @@ export default function App() {
     });
     select([]);
   }
-  function deleteBoard() {
+  async function deleteBoard() {
     if (doc.boards.length === 1) {
       flash("At least one artboard is required");
       return;
     }
-    if (!confirm("Delete this artboard and its tracks? This can be undone."))
+    if (
+      !(await studioConfirm(
+        "Delete this artboard and its tracks? This can be undone.",
+      ))
+    )
       return;
     const boards = doc.boards.filter((v) => v.id !== b.id),
       ids = new Set(b.objects.map((s) => s.id));
@@ -710,8 +817,10 @@ export default function App() {
     });
     select([]);
   }
-  function changePage() {
-    const name = prompt("Page name", b.pageName ?? "Page 1")?.trim();
+  async function changePage() {
+    const name = (
+      await studioPrompt("Page name", b.pageName ?? "Page 1")
+    )?.trim();
     if (name) {
       const existing = doc.boards.find((v) => v.pageName === name);
       patchBoard({
@@ -720,6 +829,17 @@ export default function App() {
       });
     }
   }
+  function copySelection() {
+    clipboard.current = b.objects.filter(
+      (s) => selected.includes(s.id) && !s.hidden,
+    );
+    const ids = new Set(clipboard.current.map((s) => s.id));
+    clipboardTracks.current = doc.tracks.filter((t) => ids.has(t.objectId));
+    flash(
+      "Selection copied" +
+        (clipboardTracks.current.length ? " with animation" : ""),
+    );
+  }
   function paste() {
     if (!clipboard.current.length) return;
     try {
@@ -727,8 +847,28 @@ export default function App() {
         x = Math.min(...clipboard.current.map((s) => s.x)) + 18,
         y = Math.min(...clipboard.current.map((s) => s.y)) + 18,
         next = instantiateAsset(a, x, y);
-      objects([...b.objects, ...next]);
+      const pastedTracks = cloneAnimationTracks(
+        clipboardTracks.current,
+        clipboard.current,
+        next,
+      );
+      const duration = Math.max(
+        doc.duration,
+        trackSpan(pastedTracks)?.end ?? 0,
+      );
+      const updated = replaceObjects(doc, [...b.objects, ...next]);
+      apply({
+        ...updated,
+        duration,
+        tracks: [...updated.tracks, ...pastedTracks],
+      });
       select(next.map((s) => s.id));
+      if (duration > doc.duration)
+        flash(
+          "Pasted animation · duration extended to " +
+            duration.toFixed(3) +
+            "s",
+        );
     } catch (e) {
       flash(String(e));
     }
@@ -736,25 +876,50 @@ export default function App() {
 
   function addKey(p: Track["property"]) {
     if (primary && !primary.locked) {
-      apply(setKey(doc, primary, p, Math.round(time * doc.fps) / doc.fps));
+      if (playing) {
+        flash("Pause playback before adding keyframes");
+        return;
+      }
+      apply(setKey(doc, inspected ?? primary, p, time));
       flash("Added " + p + " keyframe");
       setTimeline(true);
     }
   }
-  function changeDuration(duration: number) {
+  async function changeDuration(duration: number) {
+    const lost =
+      doc.tracks.reduce(
+        (sum, t) => sum + t.keys.filter((k) => k.time > duration).length,
+        0,
+      ) + (doc.markers?.filter((m) => m.time > duration).length ?? 0);
+    if (
+      lost &&
+      !(await studioConfirm(
+        `Shortening the animation removes ${lost} keyframes or markers. Continue? You can undo this change.`,
+      ))
+    )
+      return;
+    if (latestDoc.current !== doc) {
+      flash("Document changed. Set duration again.");
+      return;
+    }
+    setPlaying(false);
     setTime((t) => Math.min(t, duration));
     apply({
       ...doc,
       duration,
+      workArea:
+        doc.workArea && doc.workArea[0] < duration
+          ? [doc.workArea[0], Math.min(doc.workArea[1], duration)]
+          : undefined,
       markers: doc.markers?.filter((m) => m.time <= duration),
-      tracks: doc.tracks.map((t) => ({
-        ...t,
-        keys: t.keys.filter((k) => k.time <= duration),
-      })),
+      tracks: doc.tracks
+        .map((t) => ({ ...t, keys: t.keys.filter((k) => k.time <= duration) }))
+        .filter((t) => t.keys.length),
     });
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (studioDialogOpen()) return;
       if (
         (e.ctrlKey || e.metaKey) &&
         e.key.toLowerCase() === "k" &&
@@ -788,10 +953,7 @@ export default function App() {
         } else if (k === "c") {
           if (selected.length) {
             e.preventDefault();
-            clipboard.current = b.objects.filter(
-              (s) => selected.includes(s.id) && !s.hidden,
-            );
-            flash("Selection copied");
+            copySelection();
           }
         } else if (k === "v") {
           if (clipboard.current.length) {
@@ -900,13 +1062,16 @@ export default function App() {
       ["Export all artboards as SVG ZIP", () => void batch("svg")],
       ["Export all artboards as PNG ZIP", () => void batch("png")],
       ["Export all artboards (SVG + PNG ZIP)", () => void batch("both")],
-      ["Export animated SVG", exportAnimated],
+      ["Export animated SVG", () => void exportAnimated()],
+      ["Export animated GIF", () => void frames("gif")],
+      ["Export WebM video", () => openVideo("webm")],
+      ["Export MP4 video", () => openVideo("mp4")],
       ["Export PNG frame sequence", () => void frames()],
       [
         "Open editable example",
-        () => {
+        async () => {
           if (
-            confirm(
+            await studioConfirm(
               "Replace the current document with the editable Orbit example?",
             )
           )
@@ -919,13 +1084,7 @@ export default function App() {
       ["Redo", () => setHistory(redo)],
       ["Duplicate selection", duplicate],
       ["Delete selection", remove],
-      [
-        "Copy selection",
-        () => {
-          clipboard.current = b.objects.filter((s) => selected.includes(s.id));
-          flash("Selection copied");
-        },
-      ],
+      ["Copy selection", copySelection],
       ["Paste selection", paste],
     ],
     Object: [
@@ -1136,6 +1295,17 @@ export default function App() {
       ["Preview animation", () => setPreview(!preview)],
       ["Play / pause", () => setPlaying(!playing)],
       ["Go to start", () => setTime(0)],
+      ["Video export", () => openVideo()],
+      ...(doc.workArea
+        ? ([
+            ["Export work area as SVG", () => void exportAnimated(true)],
+            [
+              "Export work area as PNG sequence",
+              () => void frames("png", true),
+            ],
+            ["Export work area as GIF", () => void frames("gif", true)],
+          ] as Array<[string, () => void]>)
+        : []),
     ],
     AI: [["AI Studio", () => setAiOpen(true)]],
     MCP: [["MCP connections", () => setMcpOpen(true)]],
@@ -1170,6 +1340,7 @@ export default function App() {
         }
       }}
     >
+      <WindowChrome />
       <header className="topbar">
         <button
           className="brand"
@@ -1287,6 +1458,65 @@ export default function App() {
             >
               Export PNG sequence
             </button>
+            <button
+              disabled={exporting}
+              onClick={() => {
+                setMenu("");
+                void frames("gif");
+              }}
+            >
+              Export animated GIF
+            </button>
+            <button
+              disabled={exporting}
+              onClick={() => {
+                setMenu("");
+                openVideo("webm");
+              }}
+            >
+              Export WebM video
+            </button>
+            <button
+              disabled={exporting}
+              onClick={() => {
+                setMenu("");
+                openVideo("mp4");
+              }}
+            >
+              Export MP4 video
+            </button>
+            {doc.workArea && (
+              <>
+                <div className="menu-caption">Saved work area</div>
+                <button
+                  disabled={exporting}
+                  onClick={() => {
+                    setMenu("");
+                    void exportAnimated(true);
+                  }}
+                >
+                  Export work area as SVG
+                </button>
+                <button
+                  disabled={exporting}
+                  onClick={() => {
+                    setMenu("");
+                    void frames("png", true);
+                  }}
+                >
+                  Export work area as PNG sequence
+                </button>
+                <button
+                  disabled={exporting}
+                  onClick={() => {
+                    setMenu("");
+                    void frames("gif", true);
+                  }}
+                >
+                  Export work area as GIF
+                </button>
+              </>
+            )}
             <button
               onClick={() => {
                 setMenu("");
@@ -1500,7 +1730,7 @@ export default function App() {
             </div>
             <div className="board-select">
               <span>Artboards</span>
-              <select
+              <StudioSelect
                 aria-label="Current artboard"
                 value={b.id}
                 onChange={(e) => {
@@ -1521,7 +1751,7 @@ export default function App() {
                       ))}
                   </optgroup>
                 ))}
-              </select>
+              </StudioSelect>
             </div>
             <label className="search">
               <Search size={15} />
@@ -1619,7 +1849,7 @@ export default function App() {
             time={time}
             setTime={(v) => {
               setTime(v);
-              setPreview(v !== 0);
+              setPreview(true);
             }}
             playing={playing}
             setPlaying={(v) => {
@@ -1630,23 +1860,44 @@ export default function App() {
             setOpen={setTimeline}
             loop={loop}
             setLoop={setLoop}
+            autoKey={autoKey}
+            setAutoKey={(v) => {
+              setAutoKey(v);
+              if (v) {
+                setPlaying(false);
+                setPreview(true);
+              }
+            }}
             select={select}
             removeKey={(t, k) =>
               apply({
                 ...doc,
-                tracks: doc.tracks.map((x) =>
-                  x === t
-                    ? { ...x, keys: x.keys.filter((v) => v.time !== k) }
-                    : x,
-                ),
+                tracks: doc.tracks
+                  .map((x) =>
+                    x === t
+                      ? { ...x, keys: x.keys.filter((v) => v.time !== k) }
+                      : x,
+                  )
+                  .filter((t) => t.keys.length),
               })
             }
             setDuration={changeDuration}
-            setFps={(fps) => apply({ ...doc, fps })}
+            setFps={(fps) => {
+              setPlaying(false);
+              apply({ ...doc, fps });
+            }}
             editKey={(t, old, key) =>
               apply(updateKey(doc, t.objectId, t.property, old, key))
             }
             setMarkers={(markers) => apply({ ...doc, markers })}
+            setWorkArea={(workArea) => apply({ ...doc, workArea })}
+            replaceTracks={(old, next) => {
+              const replacement = new Map(old.map((t, i) => [t, next[i]]));
+              apply({
+                ...doc,
+                tracks: doc.tracks.map((t) => replacement.get(t) ?? t),
+              });
+            }}
           />
         </div>
         {right &&
@@ -1695,19 +1946,24 @@ export default function App() {
             />
           ) : (
             <Inspector
-              s={primary}
+              s={inspected}
               board={b}
               count={selected.length}
               patch={patch}
               patchBoard={patchBoard}
               keyframe={addKey}
+              animationEditing={preview && autoKey}
             />
           ))}
       </div>
       <footer className="statusbar">
         <span>
           <span className="status-dot" />{" "}
-          {preview ? "Animation preview — toggle eye to edit" : "Ready"}
+          {preview
+            ? autoKey
+              ? "Auto-key • Inspector records animated values"
+              : "Animation preview — toggle eye to edit"
+            : "Ready"}
         </span>
         <span>
           {selected.length
@@ -1721,6 +1977,14 @@ export default function App() {
         <span>
           {rendererStatus} · {doc.fps} fps
         </span>
+        {exporting && exportAbort.current && (
+          <button
+            className="sub-button"
+            onClick={() => exportAbort.current?.abort()}
+          >
+            Cancel export
+          </button>
+        )}
         <span>0.1.0 · Development</span>
       </footer>
       <input
@@ -1733,6 +1997,13 @@ export default function App() {
           e.target.value = "";
         }}
       />
+      {videoDialog && (
+        <VideoExportDialog
+          doc={doc}
+          initialFormat={videoDialog}
+          close={() => setVideoDialog(null)}
+        />
+      )}
       {notice && (
         <div role="status" className="toast" onClick={() => setNotice("")}>
           {notice}

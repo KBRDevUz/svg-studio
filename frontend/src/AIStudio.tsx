@@ -1,3 +1,5 @@
+import { studioConfirm } from "./studioDialogs";
+import { StudioSelect } from "./StudioControls";
 import { useState, useRef } from "react";
 import {
   Sparkles,
@@ -74,10 +76,10 @@ export function AIStudio({
       ),
     });
   };
-  const consent = (purpose: string) => {
+  const consent = async (purpose: string) => {
     if (!provider) return false;
     const u = safeEndpoint(provider.baseUrl);
-    return confirm(
+    return await studioConfirm(
       purpose +
         " to " +
         u.origin +
@@ -92,7 +94,7 @@ export function AIStudio({
   async function discover() {
     if (!provider) return;
     try {
-      if (!consent("Fetch models")) return;
+      if (!(await consent("Fetch models"))) return;
       setBusy(true);
       setStatus("Fetching model list…");
       const list = await listModels(provider);
@@ -113,7 +115,7 @@ export function AIStudio({
     if (!provider || !message.trim() || busy) return;
     let c: AbortController | null = null;
     try {
-      if (!consent("Send request")) return;
+      if (!(await consent("Send request"))) return;
       c = new AbortController();
       controller.current = c;
       setBusy(true);
@@ -129,21 +131,19 @@ export function AIStudio({
             document: doc.name,
             artboard: { width: board.width, height: board.height },
             duration: doc.duration,
-            selected: selection
-              .slice(0, 60)
-              .map((s) => ({
-                id: s.id,
-                name: s.name,
-                kind: s.kind,
-                x: s.x,
-                y: s.y,
-                w: s.w,
-                h: s.h,
-                rotation: s.rotation,
-                fill: s.fill,
-                stroke: s.stroke,
-                text: s.kind === "text" ? s.text.slice(0, 300) : undefined,
-              })),
+            selected: selection.slice(0, 60).map((s) => ({
+              id: s.id,
+              name: s.name,
+              kind: s.kind,
+              x: s.x,
+              y: s.y,
+              w: s.w,
+              h: s.h,
+              rotation: s.rotation,
+              fill: s.fill,
+              stroke: s.stroke,
+              text: s.kind === "text" ? s.text.slice(0, 300) : undefined,
+            })),
           })
         : "No document context authorized.";
       const messages = [
@@ -194,7 +194,7 @@ export function AIStudio({
       controller.current = null;
     }
   }
-  function accept() {
+  async function accept() {
     try {
       if (baseDoc.current !== doc)
         throw Error(
@@ -203,7 +203,7 @@ export function AIStudio({
       const chosen = operations.filter((_, i) => checked.includes(i));
       if (
         chosen.some((o) => o.type === "delete") &&
-        !confirm("Delete the explicitly selected objects?")
+        !(await studioConfirm("Delete the explicitly selected objects?"))
       )
         return;
       apply(applyOperations(doc, chosen));
@@ -238,7 +238,7 @@ export function AIStudio({
         <div className="ai-grid">
           <aside className="ai-settings">
             <h4>Providers · session only</h4>
-            <select
+            <StudioSelect
               value={template}
               onChange={(e) => setTemplate(Number(e.target.value))}
               aria-label="New provider"
@@ -250,7 +250,7 @@ export function AIStudio({
                   </option>
                 ))}
               </>
-            </select>
+            </StudioSelect>
             <button
               className="sub-button"
               disabled={busy}
@@ -268,7 +268,7 @@ export function AIStudio({
             >
               <Plus size={14} /> Add provider
             </button>
-            <select
+            <StudioSelect
               aria-label="Active AI provider"
               value={session.current}
               onChange={(e) => {
@@ -288,7 +288,7 @@ export function AIStudio({
                   {p.name}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
             {provider && (
               <>
                 <label>
@@ -301,7 +301,7 @@ export function AIStudio({
                 </label>
                 <label>
                   Protocol
-                  <select
+                  <StudioSelect
                     value={provider.protocol}
                     disabled={busy}
                     onChange={(e) =>
@@ -313,7 +313,7 @@ export function AIStudio({
                         <option key={p}>{p}</option>
                       ),
                     )}
-                  </select>
+                  </StudioSelect>
                 </label>
                 <label>
                   Endpoint
@@ -350,16 +350,29 @@ export function AIStudio({
                   Model
                   <input
                     aria-label="AI model"
-                    list="ai-models"
                     value={provider.model}
                     disabled={busy}
                     onChange={(e) => update({ model: e.target.value })}
                   />
-                  <datalist id="ai-models">
-                    {models.map((m) => (
-                      <option key={m} value={m} />
-                    ))}
-                  </datalist>
+                  {models.length > 0 && (
+                    <StudioSelect
+                      aria-label="Discovered models"
+                      disabled={busy}
+                      value={
+                        models.includes(provider.model) ? provider.model : ""
+                      }
+                      onChange={(e) => update({ model: e.target.value })}
+                    >
+                      <option value="" disabled>
+                        Choose discovered model
+                      </option>
+                      {models.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </StudioSelect>
+                  )}
                 </label>
                 <button
                   className="sub-button"
@@ -476,7 +489,7 @@ export function AIStudio({
                 Prompt library
               </button>
             </div>
-            <select
+            <StudioSelect
               aria-label="Prompt template"
               value={promptId}
               onChange={(e) => setPromptId(e.target.value)}
@@ -495,7 +508,7 @@ export function AIStudio({
                   ))}
                 </optgroup>
               ))}
-            </select>
+            </StudioSelect>
             {tab === "prompts" ? (
               <>
                 <label>
