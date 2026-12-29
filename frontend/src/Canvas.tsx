@@ -1,4 +1,10 @@
-import { useRef, useState, useEffect, type PointerEvent as PE } from "react";
+import {
+  useRef,
+  useState,
+  useEffect,
+  useMemo,
+  type PointerEvent as PE,
+} from "react";
 import {
   activeBoard,
   Document,
@@ -13,7 +19,10 @@ import {
   interpolated,
   clamp,
 } from "./model";
-import { fillValue, gradientId } from "./format";
+import { Artwork } from "./Artwork";
+import { shapeTransform } from "./renderStyle";
+import { SceneIndex, hitShape, renderViewport } from "./renderCanvas";
+import { localPoint } from "./curveMath";
 import { groupMembers } from "./geometry";
 import { makeBrushStroke } from "./brush";
 import {
@@ -66,77 +75,6 @@ export const toolNames: Record<Tool, string> = {
   measure: "Measure",
   text: "Text",
 };
-function Artwork({ s }: { s: Shape }) {
-  const f = s.fill;
-  return (
-    <g
-      transform={`translate(${s.x} ${s.y}) rotate(${s.rotation} ${s.w / 2} ${s.h / 2})`}
-      fill={fillValue(s)}
-      stroke={s.stroke}
-      strokeWidth={s.strokeWidth}
-      opacity={s.opacity}
-    >
-      {f.kind !== "solid" && (
-        <defs>
-          {f.kind === "linear" ? (
-            <linearGradient
-              id={gradientId(s.id)}
-              gradientTransform={`rotate(${f.angle} .5 .5)`}
-            >
-              {[...f.stops]
-                .sort((a, b) => a.offset - b.offset)
-                .map((t, i) => (
-                  <stop key={i} offset={t.offset} stopColor={t.color} />
-                ))}
-            </linearGradient>
-          ) : (
-            <radialGradient id={gradientId(s.id)}>
-              {[...f.stops]
-                .sort((a, b) => a.offset - b.offset)
-                .map((t, i) => (
-                  <stop key={i} offset={t.offset} stopColor={t.color} />
-                ))}
-            </radialGradient>
-          )}
-        </defs>
-      )}
-      {s.kind === "rect" ? (
-        <rect width={s.w} height={s.h} rx={s.radius} />
-      ) : s.kind === "ellipse" ? (
-        <ellipse cx={s.w / 2} cy={s.h / 2} rx={s.w / 2} ry={s.h / 2} />
-      ) : s.kind === "line" ? (
-        <line x2={s.w} y2={s.h} />
-      ) : s.kind === "polygon" || s.kind === "star" ? (
-        <polygon
-          points={polygonPoints(
-            s.w,
-            s.h,
-            s.kind === "star" ? 5 : 6,
-            s.kind === "star",
-          )
-            .map((p) => p.x + "," + p.y)
-            .join(" ")}
-        />
-      ) : s.kind === "path" ? (
-        <path
-          d={pathData(s)}
-          fillRule={s.regions?.length || s.evenOdd ? "evenodd" : "nonzero"}
-        />
-      ) : s.kind === "image" ? (
-        <image
-          href={s.imageData}
-          width={s.w}
-          height={s.h}
-          preserveAspectRatio="none"
-        />
-      ) : (
-        <text y={s.fontSize} fontSize={s.fontSize} fontFamily="sans-serif">
-          {s.text}
-        </text>
-      )}
-    </g>
-  );
-}
 type Drag = {
   kind:
     | "move"
@@ -177,6 +115,7 @@ type Props = {
   brush: BrushConfig;
   brushColor: string;
   onSample: (color: string) => void;
+  renderer?: "svg" | "canvas";
 };
 export function Canvas({
   doc,
@@ -195,9 +134,11 @@ export function Canvas({
   brush,
   brushColor,
   onSample,
+  renderer = "svg",
 }: Props) {
   const b = activeBoard(doc),
     root = useRef<SVGSVGElement>(null),
+    raster = useRef<HTMLCanvasElement>(null),
     space = useRef<HTMLDivElement>(null),
     [pan, setPan] = useState<Point>({ x: 0, y: 0 }),
     [draft, setDraft] = useState<Shape[] | null>(null),
@@ -207,7 +148,8 @@ export function Canvas({
     [measurement, setMeasurement] = useState<{ a: Point; b: Point } | null>(
       null,
     ),
-    [nodeMessage, setNodeMessage] = useState("");
+    [nodeMessage, setNodeMessage] = useState(""),
+    [imageRevision, setImageRevision] = useState(0);
   const drag = useRef<Drag | null>(null),
     draftRef = useRef<Shape[] | null>(null);
   useEffect(() => {
@@ -259,6 +201,12 @@ export function Canvas({
     if (preview || (e.button !== 0 && e.button !== 1)) return;
     e.stopPropagation();
     const p = point(e);
+    if (
+      !id &&
+      renderer === "canvas" &&
+      ["select", "node", "eyedropper", "bucket"].includes(tool)
+    )
+      id = hitShape(sceneIndex, p, 4 / zoom)?.id;
     const s = b.objects.find((s) => s.id === id);
     if (s?.locked && (tool === "select" || tool === "node")) return;
     const capture = () => root.current!.setPointerCapture(e.pointerId);
@@ -427,13 +375,13 @@ export function Canvas({
                     ? g.handle === "in"
                       ? {
                           ...v,
-                          inX: round(p.x - s.x - v.x),
-                          inY: round(p.y - s.y - v.y),
+                          inX: round(localPoint(s, p).x - v.x),
+                          inY: round(localPoint(s, p).y - v.y),
                         }
                       : {
                           ...v,
-                          outX: round(p.x - s.x - v.x),
-                          outY: round(p.y - s.y - v.y),
+                          outX: round(localPoint(s, p).x - v.x),
+                          outY: round(localPoint(s, p).y - v.y),
                         }
                     : v,
                 ),
@@ -466,8 +414,14 @@ export function Canvas({
           s.id === g.id
             ? resize(
                 s,
-                Math.max(1, round(s.w + dx)),
-                Math.max(1, round(s.h + dy)),
+                Math.max(
+                  1,
+                  round(s.w + localPoint(s, p).x - localPoint(s, g.start).x),
+                ),
+                Math.max(
+                  1,
+                  round(s.h + localPoint(s, p).y - localPoint(s, g.start).y),
+                ),
               )
             : s,
         ),
@@ -482,7 +436,15 @@ export function Canvas({
                 ...s,
                 points: s.points.map((v, i) =>
                   i === g.index
-                    ? { ...v, x: round(v.x + dx), y: round(v.y + dy) }
+                    ? {
+                        ...v,
+                        x: round(
+                          v.x + localPoint(s, p).x - localPoint(s, g.start).x,
+                        ),
+                        y: round(
+                          v.y + localPoint(s, p).y - localPoint(s, g.start).y,
+                        ),
+                      }
                     : v,
                 ),
               }
@@ -542,14 +504,22 @@ export function Canvas({
         update([...g.original, { ...line, id: s.id, name: "Line" }]);
         return;
       }
+      const w = e.shiftKey
+          ? Math.max(Math.abs(dx), Math.abs(dy))
+          : Math.abs(dx),
+        h = e.shiftKey ? w : Math.abs(dy);
       update([
         ...g.original,
         {
           ...s,
-          x: round(Math.min(g.start.x, p.x)),
-          y: round(Math.min(g.start.y, p.y)),
-          w: Math.max(1, round(Math.abs(dx))),
-          h: Math.max(1, round(Math.abs(dy))),
+          x: round(
+            e.altKey ? g.start.x - w : dx < 0 ? g.start.x - w : g.start.x,
+          ),
+          y: round(
+            e.altKey ? g.start.y - h : dy < 0 ? g.start.y - h : g.start.y,
+          ),
+          w: Math.max(1, round(w * (e.altKey ? 2 : 1))),
+          h: Math.max(1, round(h * (e.altKey ? 2 : 1))),
         },
       ]);
     }
@@ -577,6 +547,13 @@ export function Canvas({
   }
   useEffect(() => {
     const f = (e: KeyboardEvent) => {
+      if (
+        document.querySelector('[role="dialog"]') ||
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      )
+        return;
       if (tool === "pen" && e.key === "Enter") finishPen(e.shiftKey);
       if (e.key === "Escape") {
         setPen([]);
@@ -589,11 +566,41 @@ export function Canvas({
     return () => window.removeEventListener("keydown", f);
   }, [pen, tool, b.objects]);
   const objects = draft ?? b.objects;
-  const draw = preview
-    ? objects.map((s) => interpolated(s, doc.tracks, time))
-    : objects;
+  const draw = useMemo(
+    () =>
+      preview ? objects.map((s) => interpolated(s, doc.tracks, time)) : objects,
+    [preview, objects, doc.tracks, time],
+  );
+  const sceneIndex = useMemo(() => new SceneIndex(draw), [draw]);
+  useEffect(() => {
+    if (renderer !== "canvas" || !raster.current) return;
+    const id = requestAnimationFrame(() => {
+      if (raster.current)
+        renderViewport(
+          raster.current,
+          b,
+          sceneIndex,
+          { width: size.w, height: size.h, zoom, pan, grid },
+          () => setImageRevision((v) => v + 1),
+        );
+    });
+    return () => cancelAnimationFrame(id);
+  }, [renderer, b, sceneIndex, size, zoom, pan, grid, imageRevision]);
+
   return (
-    <div className="canvas-area" ref={space}>
+    <div
+      className={
+        "canvas-area " + (renderer === "canvas" ? "canvas2d-mode" : "")
+      }
+      ref={space}
+    >
+      {renderer === "canvas" && (
+        <canvas
+          aria-label="Canvas2D artwork renderer"
+          className="raster-viewport"
+          ref={raster}
+        />
+      )}
       <svg
         ref={root}
         className={"workspace-svg tool-" + tool}
@@ -640,7 +647,7 @@ export function Canvas({
         <rect
           width="100%"
           height="100%"
-          fill="url(#workspace-grid)"
+          fill={renderer === "canvas" ? "none" : "url(#workspace-grid)"}
           pointerEvents="none"
         />
         <g
@@ -659,10 +666,13 @@ export function Canvas({
           <rect
             width={b.width}
             height={b.height}
-            fill="#fff"
+            fill={
+              renderer === "canvas" ? "transparent" : (b.background ?? "#fff")
+            }
+            opacity={b.backgroundOpacity ?? 1}
             className="artboard-paper"
           />
-          {grid && (
+          {renderer === "svg" && grid && (
             <rect
               width={b.width}
               height={b.height}
@@ -670,21 +680,19 @@ export function Canvas({
               pointerEvents="none"
             />
           )}
-          {draw
-            .filter((s) => !s.hidden)
-            .map((s) => (
-              <g key={s.id} onPointerDown={(e) => start(e, s.id)}>
-                <Artwork s={s} />
-              </g>
-            ))}
+          {renderer === "svg" &&
+            draw
+              .filter((s) => !s.hidden)
+              .map((s) => (
+                <g key={s.id} onPointerDown={(e) => start(e, s.id)}>
+                  <Artwork s={s} />
+                </g>
+              ))}
           {!preview &&
             objects
               .filter((s) => selected.includes(s.id) && !s.hidden && !s.locked)
               .map((s) => (
-                <g
-                  key={s.id}
-                  transform={`translate(${s.x} ${s.y}) rotate(${s.rotation} ${s.w / 2} ${s.h / 2})`}
-                >
+                <g key={s.id} transform={shapeTransform(s)}>
                   <rect
                     width={s.w}
                     height={s.h}
@@ -710,7 +718,6 @@ export function Canvas({
                       />
                     )}
                   {tool === "node" &&
-                    s.rotation === 0 &&
                     s.points.map((p, i) => (
                       <g key={i}>
                         {(["in", "out"] as const).map((side) => {

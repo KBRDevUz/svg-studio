@@ -1,0 +1,690 @@
+import { zipSync, strToU8 } from "fflate";
+import {
+  Document,
+  Shape,
+  Point,
+  Paint,
+  defaultTypography,
+  parseDocument,
+  uid,
+  clamp,
+} from "./model";
+import { toEditablePath } from "./pathEditing";
+import { parseSvgPath, Subpath } from "./svgPath";
+import { gradientGeometry } from "./renderStyle";
+import { bounds } from "./geometry";
+import type { CompatibilityReport } from "./sketch";
+type J = Record<string, any>;
+const uuid = () => {
+  const id = uid().replace(/-/g, "").toUpperCase();
+  return (
+    id.slice(0, 8) +
+    "-" +
+    id.slice(8, 12) +
+    "-" +
+    id.slice(12, 16) +
+    "-" +
+    id.slice(16, 20) +
+    "-" +
+    id.slice(20, 32)
+  );
+};
+const rect = (x: number, y: number, width: number, height: number) => ({
+  _class: "rect",
+  constrainProportions: false,
+  x,
+  y,
+  width,
+  height,
+});
+const exportOptions = () => ({
+  _class: "exportOptions",
+  exportFormats: [],
+  includedLayerIds: [],
+  layerOptions: 0,
+  shouldTrim: false,
+});
+const ruler = () => ({ _class: "rulerData", base: 0, guides: [] });
+const base = (
+  cls: string,
+  name: string,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  visible = true,
+  locked = false,
+  rotation = 0,
+) => ({
+  _class: cls,
+  do_objectID: uuid(),
+  booleanOperation: -1,
+  exportOptions: exportOptions(),
+  frame: rect(x, y, w, h),
+  isFixedToViewport: false,
+  isFlippedHorizontal: false,
+  isFlippedVertical: false,
+  isLocked: locked,
+  isTemplate: false,
+  isVisible: visible,
+  layerListExpandedType: 0,
+  name,
+  nameIsFixed: false,
+  resizingConstraint: 63,
+  resizingType: 0,
+  rotation,
+  shouldBreakMaskChain: false,
+});
+const container = () => ({
+  hasClickThrough: false,
+  horizontalRulerData: ruler(),
+  verticalRulerData: ruler(),
+});
+const groupBase = () => ({ hasClickThrough: false });
+const hex = (s: string) => {
+  const c = s.replace(/^#/, "");
+  return c.length === 3
+    ? c
+        .split("")
+        .map((v) => v + v)
+        .join("")
+    : c.length === 6
+      ? c
+      : "000000";
+};
+function color(s: string, alpha = 1) {
+  const c = hex(s);
+  return {
+    _class: "color",
+    red: parseInt(c.slice(0, 2), 16) / 255,
+    green: parseInt(c.slice(2, 4), 16) / 255,
+    blue: parseInt(c.slice(4, 6), 16) / 255,
+    alpha: s === "none" ? 0 : clamp(alpha, 0, 1),
+  };
+}
+const point = (x: number, y: number) =>
+  "{" + Number(x.toFixed(8)) + ", " + Number(y.toFixed(8)) + "}";
+const context = (opacity = 1, blendMode = 0) => ({
+  _class: "graphicsContextSettings",
+  opacity,
+  blendMode,
+});
+const blendList = [
+  "normal",
+  "darken",
+  "multiply",
+  "color-burn",
+  "lighten",
+  "screen",
+  "color-dodge",
+  "overlay",
+  "soft-light",
+  "hard-light",
+  "difference",
+  "exclusion",
+  "hue",
+  "saturation",
+  "color",
+  "luminosity",
+];
+function gradient(f?: Exclude<Paint, { kind: "solid" }>) {
+  const g = f ? gradientGeometry(f) : { from: [0, 0], to: [1, 0] };
+  return {
+    _class: "gradient",
+    gradientType: f?.kind === "radial" ? 1 : 0,
+    elipseLength: 1,
+    from: point(g.from[0], g.from[1]),
+    to: point(g.to[0], g.to[1]),
+    stops: (f
+      ? [...f.stops].sort((a, b) => a.offset - b.offset)
+      : [
+          { offset: 0, color: "#000000" },
+          { offset: 1, color: "#ffffff" },
+        ]
+    ).map((t) => ({
+      _class: "gradientStop",
+      position: t.offset,
+      color: color(t.color, "opacity" in t ? (t.opacity as number) : 1),
+    })),
+  };
+}
+function styling(s: Shape) {
+  const a = s.appearance,
+    v = a?.shadow,
+    fill = s.fill,
+    cap = ["butt", "round", "square"].indexOf(a?.cap ?? "butt"),
+    join = ["miter", "round", "bevel"].indexOf(a?.join ?? "miter");
+  return {
+    _class: "style",
+    do_objectID: uuid(),
+    borderOptions: {
+      _class: "borderOptions",
+      isEnabled: true,
+      dashPattern: a?.dash ?? [],
+      lineCapStyle: cap,
+      lineJoinStyle: join,
+    },
+    startMarkerType: 0,
+    endMarkerType: 0,
+    miterLimit: 10,
+    windingRule: s.evenOdd || s.regions ? 1 : 0,
+    innerShadows: [],
+    colorControls: {
+      _class: "colorControls",
+      isEnabled: false,
+      brightness: 0,
+      contrast: 0,
+      hue: 0,
+      saturation: 0,
+    },
+    contextSettings: context(
+      s.opacity,
+      Math.max(0, blendList.indexOf(a?.blend ?? "normal")),
+    ),
+    fills:
+      fill.kind === "solid" && fill.color === "none"
+        ? []
+        : [
+            {
+              _class: "fill",
+              isEnabled: true,
+              color: color(fill.kind === "solid" ? fill.color : "#000000"),
+              fillType: fill.kind === "solid" ? 0 : 1,
+              noiseIndex: 0,
+              noiseIntensity: 0,
+              patternFillType: 1,
+              patternTileScale: 1,
+              contextSettings: context(a?.fillOpacity ?? 1),
+              gradient: gradient(fill.kind === "solid" ? undefined : fill),
+            },
+          ],
+    borders:
+      s.stroke === "none" || !s.strokeWidth
+        ? []
+        : [
+            {
+              _class: "border",
+              isEnabled: true,
+              color: color(s.stroke),
+              fillType: 0,
+              position: 0,
+              thickness: s.strokeWidth,
+              contextSettings: context(a?.strokeOpacity ?? 1),
+              gradient: gradient(),
+            },
+          ],
+    shadows: v
+      ? [
+          {
+            _class: "shadow",
+            isEnabled: true,
+            blurRadius: v.blur,
+            color: color(v.color, v.opacity),
+            contextSettings: context(),
+            offsetX: v.x,
+            offsetY: v.y,
+            spread: 0,
+          },
+        ]
+      : [],
+    ...(a?.blur
+      ? {
+          blur: {
+            _class: "blur",
+            isEnabled: true,
+            center: point(0.5, 0.5),
+            saturation: 1,
+            type: 0,
+            radius: a.blur,
+          },
+        }
+      : {}),
+  };
+}
+function curvePoints(pts: Point[], w: number, h: number, radius = 0) {
+  return pts.map((p) => ({
+    _class: "curvePoint",
+    cornerRadius: radius,
+    cornerStyle: 0,
+    curveMode: p.inX !== undefined || p.outX !== undefined ? 4 : 1,
+    point: point(p.x / w, p.y / h),
+    curveFrom: point((p.x + (p.inX ?? 0)) / w, (p.y + (p.inY ?? 0)) / h),
+    curveTo: point((p.x + (p.outX ?? 0)) / w, (p.y + (p.outY ?? 0)) / h),
+    hasCurveFrom: p.inX !== undefined || p.inY !== undefined,
+    hasCurveTo: p.outX !== undefined || p.outY !== undefined,
+  }));
+}
+const pathFields = (
+  pts: Point[],
+  w: number,
+  h: number,
+  closed: boolean,
+  radius = 0,
+) => ({
+  edited: true,
+  isClosed: closed,
+  pointRadiusBehaviour: 1,
+  points: curvePoints(pts, w, h, radius),
+});
+export type SketchExport = { bytes: Uint8Array; report: CompatibilityReport };
+export function exportSketch(doc: Document): SketchExport {
+  parseDocument(JSON.stringify(doc));
+  const files: Record<string, Uint8Array> = {},
+    images: J[] = [],
+    report: CompatibilityReport = {
+      format: "Sketch",
+      sourceVersion: "SVG Studio → Sketch format 146",
+      imported: 0,
+      partial: 0,
+      unsupported: 0,
+      notes: [],
+      direction: "export",
+    };
+  const note = (
+    level: "info" | "partial" | "unsupported",
+    layer: string,
+    message: string,
+  ) => {
+    if (level !== "info") report[level]++;
+    if (report.notes.length < 1000)
+      report.notes.push({ level, layer, message });
+  };
+  const json = (name: string, obj: unknown) => {
+    files[name] = strToU8(JSON.stringify(obj));
+  };
+  note(
+    "info",
+    "Document",
+    "Export targets the public format version 146 schema. Native Sketch runtime compatibility has not been certified. Save the SVG Studio source separately.",
+  );
+  if (doc.tracks.length || doc.markers?.length)
+    note(
+      "partial",
+      "Document",
+      "Timeline animation and markers are not part of this static Sketch export.",
+    );
+  let generated = 0,
+    assetBytes = 0;
+  function childPath(pts: Point[], closed: boolean, name: string, op = -1): J {
+    if (++generated > 10000) throw Error("Sketch export layer budget exceeded");
+    const minX = Math.min(...pts.map((p) => p.x)),
+      minY = Math.min(...pts.map((p) => p.y)),
+      w = Math.max(1, Math.max(...pts.map((p) => p.x)) - minX),
+      h = Math.max(1, Math.max(...pts.map((p) => p.y)) - minY);
+    return {
+      ...base("shapePath", name, minX, minY, w, h),
+      booleanOperation: op,
+      ...pathFields(
+        pts.map((p) => ({ ...p, x: p.x - minX, y: p.y - minY })),
+        w,
+        h,
+        closed,
+      ),
+    };
+  }
+  function encodeShape(s: Shape, ox: number, oy: number): J | null {
+    if (++generated > 10000) throw Error("Sketch export layer budget exceeded");
+    const common = {
+      ...base(
+        "shapePath",
+        s.name,
+        s.x - ox,
+        s.y - oy,
+        s.w,
+        s.h,
+        !s.hidden,
+        s.locked,
+        -s.rotation,
+      ),
+      isFlippedHorizontal: s.appearance?.flipX ?? false,
+      isFlippedVertical: s.appearance?.flipY ?? false,
+      style: styling(s),
+    };
+    if (s.brush)
+      note(
+        "partial",
+        s.name,
+        "Brush vector appearance exported; procedural samples/preset are native-only.",
+      );
+    let layer: J;
+    if (s.kind === "text") {
+      const t = s.typography ?? defaultTypography,
+        family =
+          t.family === "sans-serif"
+            ? "Helvetica"
+            : t.family === "serif"
+              ? "TimesNewRomanPSMT"
+              : t.family === "monospace"
+                ? "Menlo"
+                : t.family;
+      let postScript = family;
+      if (family === "Helvetica" && (t.weight >= 600 || t.italic))
+        postScript +=
+          "-" + (t.weight >= 600 ? "Bold" : "") + (t.italic ? "Oblique" : "");
+      else if (t.weight !== 400 || t.italic)
+        note(
+          "partial",
+          s.name,
+          "Font family exported; custom bold/italic face depends on the installed font.",
+        );
+      const attrs = {
+        MSAttributedStringFontAttribute: {
+          _class: "fontDescriptor",
+          attributes: { name: postScript, size: s.fontSize },
+        },
+        MSAttributedStringColorAttribute: color(
+          s.fill.kind === "solid" ? s.fill.color : s.fill.stops[0].color,
+          s.appearance?.fillOpacity ?? 1,
+        ),
+        kerning: t.letterSpacing,
+        paragraphStyle: {
+          _class: "paragraphStyle",
+          alignment: t.align === "center" ? 2 : t.align === "right" ? 1 : 0,
+          maximumLineHeight: s.fontSize * t.lineHeight,
+          minimumLineHeight: s.fontSize * t.lineHeight,
+        },
+      };
+      if (s.fill.kind !== "solid")
+        note(
+          "partial",
+          s.name,
+          "Text gradient may be approximated by first color in Sketch text attributes.",
+        );
+      layer = {
+        ...common,
+        _class: "text",
+        automaticallyDrawOnUnderlyingPath: false,
+        dontSynchroniseWithSymbol: false,
+        lineSpacingBehaviour: 2,
+        textBehaviour: 2,
+        glyphBounds:
+          "{{0, 0}, {" + Math.round(s.w) + ", " + Math.round(s.h) + "}}",
+        attributedString: {
+          _class: "attributedString",
+          string: s.text,
+          attributes: [
+            {
+              _class: "stringAttribute",
+              location: 0,
+              length: s.text.length,
+              attributes: attrs,
+            },
+          ],
+        },
+        style: {
+          ...common.style,
+          textStyle: {
+            _class: "textStyle",
+            verticalAlignment: 0,
+            encodedAttributes: {
+              ...attrs,
+              underlineStyle: t.underline ? 1 : 0,
+              strikethroughStyle: t.strike ? 1 : 0,
+            },
+          },
+        },
+      };
+    } else if (s.kind === "image") {
+      const m = /^data:image\/(png|jpeg|webp|gif);base64,(.*)$/.exec(
+        s.imageData ?? "",
+      );
+      if (!m) {
+        note("unsupported", s.name, "Invalid image skipped.");
+        return null;
+      }
+      if (m[1] === "webp" || m[1] === "gif")
+        note(
+          "partial",
+          s.name,
+          "Original bitmap preserved; Sketch decode support may vary, animated GIF is not preserved as animation.",
+        );
+      const data = Uint8Array.from(atob(m[2]), (v) => v.charCodeAt(0));
+      assetBytes += data.length;
+      if (assetBytes > 20_000_000) throw Error("Sketch image budget exceeded");
+      const key = "images/" + uuid() + "." + (m[1] === "jpeg" ? "jpg" : m[1]);
+      files[key] = data;
+      const image = {
+        _class: "MSJSONFileReference",
+        _ref_class: "MSImageData",
+        _ref: key,
+      };
+      images.push(image);
+      layer = {
+        ...common,
+        _class: "bitmap",
+        image,
+        fillReplacesImage: false,
+        intendedDPI: 72,
+        clippingMask: "{{0, 0}, {1, 1}}",
+      };
+    } else if (s.regions?.length) {
+      const layers: J[] = [];
+      for (const poly of s.regions)
+        for (let i = 0; i < poly.length; i++) {
+          const ring = poly[i];
+          layers.push(
+            childPath(
+              (ring.length > 1 &&
+              ring[0][0] === ring[ring.length - 1][0] &&
+              ring[0][1] === ring[ring.length - 1][1]
+                ? ring.slice(0, -1)
+                : ring
+              ).map(([x, y]) => ({ x, y })),
+              true,
+              i ? "Cutout" : "Contour",
+              layers.length ? (i ? 1 : 0) : -1,
+            ),
+          );
+        }
+      layer = {
+        ...common,
+        ...groupBase(),
+        _class: "shapeGroup",
+        windingRule: 1,
+        layers,
+      };
+    } else if (s.d) {
+      let paths: Subpath[];
+      try {
+        paths = parseSvgPath(s.d);
+      } catch (e) {
+        note("unsupported", s.name, "Invalid SVG path skipped: " + e);
+        return null;
+      }
+      if (paths.length === 1)
+        layer = {
+          ...common,
+          ...pathFields(paths[0].points, s.w, s.h, paths[0].closed),
+        };
+      else if (paths.length > 1) {
+        note(
+          "partial",
+          s.name,
+          "Multiple SVG contours exported as a Sketch shape group; complex overlapping winding may differ.",
+        );
+        layer = {
+          ...common,
+          ...groupBase(),
+          _class: "shapeGroup",
+          windingRule: s.evenOdd ? 1 : 0,
+          layers: paths.map((p, i) =>
+            childPath(p.points, p.closed, "Contour " + (i + 1), i ? 0 : -1),
+          ),
+        };
+      } else {
+        note("unsupported", s.name, "Empty path skipped.");
+        return null;
+      }
+    } else {
+      let path: Shape;
+      try {
+        path = toEditablePath(s);
+      } catch (e) {
+        note("unsupported", s.name, String(e));
+        return null;
+      }
+      if (path.points.length < 2) {
+        note("unsupported", s.name, "Empty geometry skipped.");
+        return null;
+      }
+      layer = { ...common, ...pathFields(path.points, s.w, s.h, path.closed) };
+      if (s.kind === "rect")
+        layer = {
+          ...layer,
+          _class: "rectangle",
+          fixedRadius: s.radius,
+          hasConvertedToNewRoundCorners: true,
+          needsConvertionToNewRoundCorners: false,
+          ...pathFields(path.points, s.w, s.h, true, s.radius),
+          edited: false,
+        };
+      else if (s.kind === "ellipse")
+        layer = { ...layer, _class: "oval", edited: false };
+    }
+    report.imported++;
+    return layer;
+  }
+  function encodeGroup(
+    objects: Shape[],
+    depth: number,
+    ox: number,
+    oy: number,
+  ): J[] {
+    const out: J[] = [];
+    const encountered = new Set<string>();
+    let i = 0;
+    while (i < objects.length) {
+      const s = objects[i],
+        g = s.groupPath?.[depth];
+      if (!g) {
+        const item = encodeShape(s, ox, oy);
+        if (item) out.push(item);
+        i++;
+        continue;
+      }
+      let j = i + 1;
+      while (j < objects.length && objects[j].groupPath?.[depth]?.id === g.id)
+        j++;
+      const members = objects.slice(i, j),
+        boxes = members.map(bounds),
+        x = Math.min(...boxes.map((b) => b.left)),
+        y = Math.min(...boxes.map((b) => b.top)),
+        w = Math.max(1, Math.max(...boxes.map((b) => b.right)) - x),
+        h = Math.max(1, Math.max(...boxes.map((b) => b.bottom)) - y);
+      if (encountered.has(g.id))
+        note(
+          "partial",
+          g.name,
+          "Non-contiguous group split to preserve stacking order.",
+        );
+      encountered.add(g.id);
+      out.push({
+        ...base("group", g.name, x - ox, y - oy, w, h),
+        ...groupBase(),
+        layers: encodeGroup(members, depth + 1, x, y),
+      });
+      i = j;
+    }
+    return out;
+  }
+  const pageMap = new Map<
+    string,
+    { name: string; boards: typeof doc.boards }
+  >();
+  for (const b of doc.boards) {
+    const key = b.pageId ?? b.pageName ?? "default";
+    if (!pageMap.has(key))
+      pageMap.set(key, { name: b.pageName ?? "Page 1", boards: [] });
+    pageMap.get(key)!.boards.push(b);
+  }
+  const pages: J[] = [],
+    pagesAndArtboards: Record<string, J> = {};
+  let currentPageIndex = 0;
+  for (const [_, p] of pageMap) {
+    const id = uuid(),
+      artboards: Record<string, J> = {},
+      layers: J[] = [];
+    let x = 0;
+    for (const b of p.boards) {
+      const l = {
+        ...base("artboard", b.name, x, 0, b.width, b.height),
+        ...container(),
+        backgroundColor: color(
+          b.background ?? "#ffffff",
+          b.backgroundOpacity ?? 1,
+        ),
+        hasBackgroundColor: !!b.background,
+        includeBackgroundColorInExport: !!b.background,
+        isFlowHome: false,
+        resizesContent: false,
+        layers: encodeGroup(b.objects, 0, 0, 0),
+      };
+      layers.push(l);
+      artboards[l.do_objectID] = { name: b.name };
+      x += b.width + 100;
+      if (b.id === doc.activeBoard) currentPageIndex = pages.length;
+    }
+    const page = {
+      ...base("page", p.name, 0, 0, 0, 0),
+      ...container(),
+      do_objectID: id,
+      layers,
+    };
+    pagesAndArtboards[id] = { name: p.name, artboards };
+    json("pages/" + id + ".json", page);
+    pages.push({
+      _class: "MSJSONFileReference",
+      _ref_class: "MSImmutablePage",
+      _ref: "pages/" + id,
+    });
+  }
+  // Format compatibility fields are required by the public Sketch schema. Mark the exported file as third-party generated in commit.
+  const version = {
+    commit: "svg-studio-generated",
+    appVersion: "0.1.0",
+    build: 0,
+    app: "com.bohemiancoding.sketch3",
+    compatibilityVersion: 99,
+    version: 146,
+    variant: "NONAPPSTORE",
+  };
+  json("meta.json", {
+    ...version,
+    pagesAndArtboards,
+    autosaved: 0,
+    created: version,
+    saveHistory: [],
+  });
+  json("document.json", {
+    _class: "document",
+    do_objectID: uuid(),
+    assets: {
+      _class: "assetCollection",
+      do_objectID: uuid(),
+      colorAssets: [],
+      gradientAssets: [],
+      images,
+      colors: [],
+      gradients: [],
+      exportPresets: [],
+    },
+    colorSpace: 1,
+    currentPageIndex,
+    foreignLayerStyles: [],
+    foreignSymbols: [],
+    foreignTextStyles: [],
+    layerStyles: { _class: "sharedStyleContainer", objects: [] },
+    layerTextStyles: { _class: "sharedTextStyleContainer", objects: [] },
+    pages,
+    perDocumentLibraries: [],
+  });
+  json("user.json", {
+    document: { pageListHeight: 100, pageListCollapsed: 0 },
+  });
+  const total = Object.values(files).reduce((a, v) => a + v.length, 0);
+  if (total > 40_000_000) throw Error("Sketch export expansion limit exceeded");
+  const bytes = zipSync(files, { level: 6 });
+  if (bytes.byteLength > 32_000_000)
+    throw Error("Sketch export exceeds archive limit");
+  return { bytes, report };
+}

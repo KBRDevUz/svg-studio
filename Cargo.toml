@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/document-model", "crates/mcp-core", "apps/desktop/src-tauri"]
+members = ["crates/document-model", "crates/mcp-core", "crates/geometry", "apps/desktop/src-tauri"]
 resolver = "2"
 
 [workspace.package]

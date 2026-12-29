@@ -1,4 +1,4 @@
-const CACHE = "svg-studio-v1";
+const CACHE = "svg-studio-v2";
 self.addEventListener("install", (event) =>
   event.waitUntil(
     (async () => {
@@ -11,7 +11,7 @@ self.addEventListener("install", (event) =>
       const assets = [...html.matchAll(/(?:src|href)="([^"]+)"/g)]
         .map((m) => new URL(m[1], url))
         .filter((u) => u.origin === url.origin);
-      await cache.addAll(assets);
+      await cache.addAll([...assets, new URL("logo.webp", url), new URL("logo-192.png", url), new URL("logo-512.png", url)]);
       self.skipWaiting();
     })(),
   ),

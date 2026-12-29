@@ -1,4 +1,9 @@
-import polygonClipping, { type MultiPolygon, type Pair } from "polygon-clipping";
+import { flattenPath } from "./curveMath";
+import { parseSvgPath } from "./svgPath";
+import polygonClipping, {
+  type MultiPolygon,
+  type Pair,
+} from "polygon-clipping";
 const { union, difference, intersection, xor } = polygonClipping;
 import { Shape, Point, shape, polygonPoints, uid, clamp } from "./model";
 export type BooleanMode = "union" | "subtract" | "intersect" | "exclude";
@@ -13,8 +18,8 @@ export function worldPoint(s: Shape, p: Point): Point {
   const a = (s.rotation * Math.PI) / 180,
     cx = s.w / 2,
     cy = s.h / 2,
-    x = p.x - cx,
-    y = p.y - cy;
+    x = (p.x - cx) * (s.appearance?.flipX ? -1 : 1),
+    y = (p.y - cy) * (s.appearance?.flipY ? -1 : 1);
   return {
     x: s.x + cx + x * Math.cos(a) - y * Math.sin(a),
     y: s.y + cy + x * Math.sin(a) + y * Math.cos(a),
@@ -33,45 +38,6 @@ export function bounds(s: Shape): Bounds {
     top: Math.min(...p.map((p) => p.y)),
     bottom: Math.max(...p.map((p) => p.y)),
   };
-}
-function cubic(a: Point, b: Point, t: number): Point {
-  const u = 1 - t,
-    c1 = { x: a.x + (a.outX ?? 0), y: a.y + (a.outY ?? 0) },
-    c2 = { x: b.x + (b.inX ?? 0), y: b.y + (b.inY ?? 0) };
-  return {
-    x:
-      u * u * u * a.x +
-      3 * u * u * t * c1.x +
-      3 * u * t * t * c2.x +
-      t * t * t * b.x,
-    y:
-      u * u * u * a.y +
-      3 * u * u * t * c1.y +
-      3 * u * t * t * c2.y +
-      t * t * t * b.y,
-  };
-}
-function flattenBezier(points: Point[]): Point[] {
-  const result: Point[] = [];
-  for (let i = 0; i < points.length; i++) {
-    const a = points[i],
-      b = points[(i + 1) % points.length];
-    result.push(a);
-    if (
-      a.outX !== undefined ||
-      a.outY !== undefined ||
-      b.inX !== undefined ||
-      b.inY !== undefined
-    ) {
-      const distance =
-        Math.hypot(b.x - a.x, b.y - a.y) +
-        Math.hypot(a.outX ?? 0, a.outY ?? 0) +
-        Math.hypot(b.inX ?? 0, b.inY ?? 0);
-      const count = clamp(Math.ceil(distance / 4), 8, 64);
-      for (let j = 1; j < count; j++) result.push(cubic(a, b, j / count));
-    }
-  }
-  return result;
 }
 export function toRegions(s: Shape): MultiPolygon {
   if (s.regions?.length)
@@ -104,10 +70,24 @@ export function toRegions(s: Shape): MultiPolygon {
         { x: 0, y: s.h },
       ];
   } else if (s.kind === "ellipse") {
-    local = Array.from({ length: 96 }, (_, i) => ({
-      x: (s.w / 2) * (1 + Math.cos((i * Math.PI) / 48)),
-      y: (s.h / 2) * (1 + Math.sin((i * Math.PI) / 48)),
-    }));
+    {
+      const n = clamp(
+        Math.ceil(
+          Math.PI /
+            Math.acos(
+              1 -
+                Math.min(0.25, Math.max(s.w, s.h) / 4) /
+                  (Math.max(s.w, s.h) / 2),
+            ),
+        ),
+        24,
+        2048,
+      );
+      local = Array.from({ length: n }, (_, i) => ({
+        x: (s.w / 2) * (1 + Math.cos((i * 2 * Math.PI) / n)),
+        y: (s.h / 2) * (1 + Math.sin((i * 2 * Math.PI) / n)),
+      }));
+    }
   } else if (s.kind === "polygon" || s.kind === "star")
     local = polygonPoints(
       s.w,
@@ -116,8 +96,13 @@ export function toRegions(s: Shape): MultiPolygon {
       s.kind === "star",
     );
   else if (s.kind === "path" && s.closed && !s.d && s.points.length >= 3)
-    local = flattenBezier(s.points);
-  else
+    local = flattenPath(s.points, true);
+  else if (s.kind === "path" && s.d) {
+    const paths = parseSvgPath(s.d);
+    if (paths.length !== 1 || !paths[0].closed)
+      throw Error("Convert compound imported path before Boolean operations");
+    local = flattenPath(paths[0].points, true);
+  } else
     throw Error(
       "Boolean operations require closed editable geometry (not text, open paths or raw imported paths).",
     );

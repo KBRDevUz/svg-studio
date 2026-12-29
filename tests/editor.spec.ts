@@ -26,13 +26,11 @@ test("draw, edit, export and reopen native project", async ({ page }) => {
   expect(file.suggestedFilename()).toMatch(/\.svgstudio$/);
   const path = await file.path();
   if (!path) throw Error("Download unavailable");
-  await page
-    .locator("input[type=file]")
-    .setInputFiles({
-      name: "test.svgstudio",
-      mimeType: "application/json",
-      buffer: await import("node:fs/promises").then((fs) => fs.readFile(path)),
-    });
+  await page.locator("input[type=file]").setInputFiles({
+    name: "test.svgstudio",
+    mimeType: "application/json",
+    buffer: await import("node:fs/promises").then((fs) => fs.readFile(path)),
+  });
   await expect(page.getByText("Test rectangle", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Export", exact: true }).click();
   const png = page.waitForEvent("download");
@@ -136,4 +134,55 @@ test("dragging the pen creates cubic curves with editable control handles", asyn
     "d",
     /C/,
   );
+});
+
+test("Canvas2D viewport and editable Sketch export/import", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto("/");
+  await page.locator("input[type=file]").setInputFiles({
+    name: "graphic.svg",
+    mimeType: "image/svg+xml",
+    buffer: Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect id="Roundtrip" x="50" y="50" width="150" height="100" fill="#cc2244"/></svg>',
+    ),
+  });
+  await expect(page.getByText("Roundtrip", { exact: true })).toBeVisible();
+  await page
+    .getByRole("button", { name: "Switch to Canvas2D renderer" })
+    .click();
+  await expect(page.locator("canvas")).toBeVisible();
+  await expect
+    .poll(async () =>
+      page
+        .locator("canvas")
+        .evaluate((c: HTMLCanvasElement) => c.toDataURL().length),
+    )
+    .toBeGreaterThan(1000);
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Export Sketch", exact: true })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Sketch compatibility report" }),
+  ).toBeVisible();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: /Download.*Sketch/i }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/\.sketch$/);
+  const path = await file.path();
+  if (!path) throw Error("Missing export");
+  await page
+    .locator("input[type=file]")
+    .setInputFiles({
+      name: "graphic.sketch",
+      mimeType: "application/zip",
+      buffer: await import("node:fs/promises").then((fs) => fs.readFile(path)),
+    });
+  await expect(
+    page.getByRole("dialog", { name: "Sketch compatibility report" }),
+  ).toBeVisible();
+  expect(errors).toEqual([]);
 });

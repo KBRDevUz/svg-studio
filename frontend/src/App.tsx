@@ -47,6 +47,14 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Check,
+  Command,
+  Boxes,
+  PanelsTopLeft,
+  MonitorPlay,
+  Paintbrush,
+  House,
+  Settings,
+  Info,
 } from "lucide-react";
 import {
   activeBoard,
@@ -62,7 +70,23 @@ import {
   Track,
   clamp,
 } from "./model";
-import { validateProject } from "./platform";
+import { validateProject, flattenGeometry } from "./platform";
+import { exportSketch } from "./sketchExport";
+import {
+  preferences,
+  savePreferences,
+  archiveProject,
+  createAsset,
+  instantiateAsset,
+  type Preferences,
+} from "./workspace";
+import {
+  DialogShell,
+  CommandPalette,
+  ProjectHub,
+  PreferencesDialog,
+  AssetStudio,
+} from "./WorkspaceDialogs";
 import { history, commit, undo, redo } from "./history";
 import { Canvas, Tool, toolNames } from "./Canvas";
 import {
@@ -148,6 +172,16 @@ function IconButton({
   );
 }
 export default function App() {
+  const [prefs, setPrefs] = useState(preferences);
+  const [palette, setPalette] = useState(false),
+    [hub, setHub] = useState(false),
+    [settings, setSettings] = useState(false),
+    [assets, setAssets] = useState(false),
+    [about, setAbout] = useState(false);
+  const [sketchBytes, setSketchBytes] = useState<{
+    bytes: Uint8Array;
+    name: string;
+  } | null>(null);
   const [h, setHistory] = useState(() => history(initial())),
     doc = h.present,
     b = activeBoard(doc),
@@ -155,17 +189,17 @@ export default function App() {
     [tool, setTool] = useState<Tool>("select"),
     [zoom, setZoom] = useState(1),
     [fitSignal, setFitSignal] = useState(0),
-    [grid, setGrid] = useState(false),
-    [snap, setSnap] = useState(false),
+    [grid, setGrid] = useState(prefs.grid),
+    [snap, setSnap] = useState(prefs.snap),
     [query, setQuery] = useState(""),
     [left, setLeft] = useState(true),
     [right, setRight] = useState(true),
-    [timeline, setTimeline] = useState(true),
+    [timeline, setTimeline] = useState(prefs.timeline),
     [time, setTime] = useState(0),
     [playing, setPlaying] = useState(false),
     [loop, setLoop] = useState(true),
     [preview, setPreview] = useState(false),
-    [light, setLight] = useState(false),
+    [light, setLight] = useState(prefs.theme === "light"),
     [menu, setMenu] = useState(""),
     [notice, setNotice] = useState(""),
     [saved, setSaved] = useState(true),
@@ -189,6 +223,36 @@ export default function App() {
   const file = useRef<HTMLInputElement>(null),
     noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     primary = b.objects.find((s) => s.id === selected[0]);
+  const latestDoc = useRef(doc);
+  latestDoc.current = doc;
+  const previousTool = useRef<Tool | null>(null),
+    clipboard = useRef<Shape[]>([]);
+  const modalOpen =
+    palette ||
+    hub ||
+    settings ||
+    assets ||
+    about ||
+    aiOpen ||
+    mcpOpen ||
+    pluginsOpen ||
+    !!sketchReport;
+  useEffect(() => {
+    savePreferences({
+      ...prefs,
+      theme: light ? "light" : "dark",
+      grid,
+      snap,
+      timeline,
+    });
+  }, [prefs, light, grid, snap, timeline]);
+  function changePrefs(p: Preferences) {
+    setPrefs(p);
+    setLight(p.theme === "light");
+    setGrid(p.grid);
+    setSnap(p.snap);
+    setTimeline(p.timeline);
+  }
   function activateTool(t: Tool) {
     setTool(t);
     setPreview(false);
@@ -220,6 +284,8 @@ export default function App() {
       ),
     });
   function openDocument(d: Document) {
+    if (doc !== d && doc.boards.some((b) => b.objects.length))
+      void archiveProject(doc).catch(() => {});
     setHistory(history(d));
     select([]);
     setTime(0);
@@ -250,6 +316,7 @@ export default function App() {
         doc.name + ".svgstudio",
         new Blob([data], { type: "application/json" }),
       );
+      void archiveProject(doc).catch(() => {});
       flash("Project saved to downloads");
     } catch (e) {
       flash(String(e));
@@ -261,6 +328,7 @@ export default function App() {
         if (f.size > 32_000_000) throw Error("Sketch exceeds 32 MB");
         const out = importSketch(new Uint8Array(await f.arrayBuffer()), f.name);
         openDocument(out.document);
+        setSketchBytes(null);
         setSketchReport(out.report);
         return;
       }
@@ -288,6 +356,39 @@ export default function App() {
       }
     } catch (e) {
       flash("Could not open file: " + String(e));
+    }
+  }
+  function sketch() {
+    try {
+      const out = exportSketch(doc);
+      setSketchBytes({ bytes: out.bytes, name: doc.name + ".sketch" });
+      setSketchReport(out.report);
+    } catch (e) {
+      flash("Sketch export failed: " + String(e));
+    }
+  }
+  async function flattenSelection() {
+    const base = doc;
+    try {
+      const next = await Promise.all(
+        b.objects.map(async (s) => {
+          if (!selected.includes(s.id) || s.locked) return s;
+          const p = toEditablePath(s);
+          return {
+            ...p,
+            points: await flattenGeometry(p.points, p.closed, 0.25),
+          };
+        }),
+      );
+      if (latestDoc.current !== base) {
+        flash("Document changed; repeat flatten");
+        return;
+      }
+      objects(next);
+      setTool("node");
+      flash("Converted curves to editable polyline (0.25px tolerance)");
+    } catch (e) {
+      flash(String(e));
     }
   }
   function svg() {
@@ -333,6 +434,7 @@ export default function App() {
     }
   }
   const remove = () => {
+    if (!selected.length) return;
     objects(b.objects.filter((s) => !selected.includes(s.id) || s.locked));
     select([]);
   };
@@ -427,6 +529,10 @@ export default function App() {
     }
   }
   function addBoard() {
+    if (doc.boards.length >= 100) {
+      flash("Artboard limit reached");
+      return;
+    }
     const id = uid();
     apply({
       ...doc,
@@ -436,6 +542,8 @@ export default function App() {
         {
           id,
           name: "Artboard " + (doc.boards.length + 1),
+          pageId: b.pageId,
+          pageName: b.pageName,
           width: 960,
           height: 640,
           objects: [],
@@ -446,13 +554,85 @@ export default function App() {
     setFitSignal((v) => v + 1);
   }
   function newFile() {
-    if (
-      confirm(
-        "Create a new document? Save the current project first if you need it.",
-      )
-    )
-      openDocument(newDocument());
+    setHub(true);
   }
+  function duplicateBoard() {
+    if (doc.boards.length >= 100) {
+      flash("Artboard limit reached");
+      return;
+    }
+    const copyId = uid(),
+      map = new Map<string, string>(),
+      groups = new Map<string, string>();
+    const copies = b.objects.map((s) => {
+      const id = uid();
+      map.set(s.id, id);
+      return {
+        ...s,
+        id,
+        groupPath: s.groupPath?.map((g) => {
+          if (!groups.has(g.id)) groups.set(g.id, uid());
+          return { ...g, id: groups.get(g.id)! };
+        }),
+      };
+    });
+    apply({
+      ...doc,
+      activeBoard: copyId,
+      boards: [
+        ...doc.boards,
+        { ...b, id: copyId, name: b.name + " copy", objects: copies },
+      ],
+      tracks: [
+        ...doc.tracks,
+        ...doc.tracks
+          .filter((t) => map.has(t.objectId))
+          .map((t) => ({ ...t, objectId: map.get(t.objectId)! })),
+      ],
+    });
+    select([]);
+  }
+  function deleteBoard() {
+    if (doc.boards.length === 1) {
+      flash("At least one artboard is required");
+      return;
+    }
+    if (!confirm("Delete this artboard and its tracks? This can be undone."))
+      return;
+    const boards = doc.boards.filter((v) => v.id !== b.id),
+      ids = new Set(b.objects.map((s) => s.id));
+    apply({
+      ...doc,
+      boards,
+      activeBoard: boards[0].id,
+      tracks: doc.tracks.filter((t) => !ids.has(t.objectId)),
+    });
+    select([]);
+  }
+  function changePage() {
+    const name = prompt("Page name", b.pageName ?? "Page 1")?.trim();
+    if (name) {
+      const existing = doc.boards.find((v) => v.pageName === name);
+      patchBoard({
+        pageName: name.slice(0, 200),
+        pageId: existing?.pageId ?? uid(),
+      });
+    }
+  }
+  function paste() {
+    if (!clipboard.current.length) return;
+    try {
+      const a = createAsset("Pasted objects", clipboard.current),
+        x = Math.min(...clipboard.current.map((s) => s.x)) + 18,
+        y = Math.min(...clipboard.current.map((s) => s.y)) + 18,
+        next = instantiateAsset(a, x, y);
+      objects([...b.objects, ...next]);
+      select(next.map((s) => s.id));
+    } catch (e) {
+      flash(String(e));
+    }
+  }
+
   function addKey(p: Track["property"]) {
     if (primary && !primary.locked) {
       apply(setKey(doc, primary, p, Math.round(time * doc.fps) / doc.fps));
@@ -475,9 +655,21 @@ export default function App() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === "k" &&
+        !modalOpen
+      ) {
+        e.preventDefault();
+        setMenu("");
+        setPalette(true);
+        return;
+      }
+      if (modalOpen) return;
+      if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
       )
         return;
       const mod = e.ctrlKey || e.metaKey,
@@ -492,6 +684,19 @@ export default function App() {
         } else if (k === "s") {
           e.preventDefault();
           save();
+        } else if (k === "c") {
+          if (selected.length) {
+            e.preventDefault();
+            clipboard.current = b.objects.filter(
+              (s) => selected.includes(s.id) && !s.hidden,
+            );
+            flash("Selection copied");
+          }
+        } else if (k === "v") {
+          if (clipboard.current.length) {
+            e.preventDefault();
+            paste();
+          }
         } else if (k === "d") {
           e.preventDefault();
           duplicate();
@@ -517,7 +722,10 @@ export default function App() {
         setMenu("");
       } else if (e.key === " ") {
         e.preventDefault();
-        setTool("hand");
+        if (!previousTool.current) {
+          previousTool.current = tool;
+          setTool("hand");
+        }
       } else if (e.key.startsWith("Arrow")) {
         const delta = e.shiftKey ? 10 : 1;
         objects(
@@ -549,16 +757,45 @@ export default function App() {
         if (match) activateTool(match.id);
       }
     };
+    const keyup = (e: KeyboardEvent) => {
+      if (e.key === " " && previousTool.current) {
+        setTool(previousTool.current);
+        previousTool.current = null;
+      }
+    };
+    const blur = () => {
+      if (previousTool.current) {
+        setTool(previousTool.current);
+        previousTool.current = null;
+      }
+    };
     window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [doc, selected]);
+    window.addEventListener("keyup", keyup);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("keyup", keyup);
+      window.removeEventListener("blur", blur);
+    };
+  }, [doc, selected, tool, modalOpen]);
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: PointerEvent) => {
+      if (e.target instanceof Element && !e.target.closest(".topbar"))
+        setMenu("");
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [menu]);
   const menus: Record<string, Array<[string, () => void]>> = {
     File: [
       ["New document", newFile],
+      ["Projects", () => setHub(true)],
       ["Open / import…", () => file.current?.click()],
       ["Save project", save],
       ["Export SVG", svg],
       ["Export PNG", png],
+      ["Export Sketch", sketch],
       ["Export animated SVG", exportAnimated],
       ["Export PNG frame sequence", () => void frames()],
       [
@@ -578,6 +815,14 @@ export default function App() {
       ["Redo", () => setHistory(redo)],
       ["Duplicate selection", duplicate],
       ["Delete selection", remove],
+      [
+        "Copy selection",
+        () => {
+          clipboard.current = b.objects.filter((s) => selected.includes(s.id));
+          flash("Selection copied");
+        },
+      ],
+      ["Paste selection", paste],
     ],
     Object: [
       ["Bring forward", () => reorder(1)],
@@ -597,6 +842,7 @@ export default function App() {
         () => pathEdit((s) => simplifyPath(toEditablePath(s))),
       ],
       ["Join two open paths", joinSelected],
+      ["Flatten curves (0.25 px)", () => void flattenSelection()],
     ],
     Draw: [
       ["Rounded rectangle", () => activateTool("rounded")],
@@ -617,6 +863,12 @@ export default function App() {
       ["Distribute horizontally", () => align("distribute-x")],
       ["Distribute vertically", () => align("distribute-y")],
     ],
+    Artboard: [
+      ["Add artboard", addBoard],
+      ["Duplicate artboard", duplicateBoard],
+      ["Delete artboard", deleteBoard],
+      ["Assign page", changePage],
+    ],
     Studio: [
       ["Brush Studio", () => activateTool("brush")],
       [
@@ -627,6 +879,7 @@ export default function App() {
         },
       ],
       ["Object Inspector", () => setStudio("inspector")],
+      ["Assets & styles", () => setAssets(true)],
     ],
     View: [
       ["Fit artboard", () => setFitSignal((i) => i + 1)],
@@ -634,6 +887,16 @@ export default function App() {
       ["Toggle snapping", () => setSnap(!snap)],
       ["Toggle theme", () => setLight(!light)],
       ["Hide / show timeline", () => setTimeline(!timeline)],
+      [
+        "Toggle Canvas2D renderer",
+        () =>
+          setPrefs((p) => ({
+            ...p,
+            renderer: p.renderer === "svg" ? "canvas" : "svg",
+          })),
+      ],
+      ["Workspace settings", () => setSettings(true)],
+      ["Command palette", () => setPalette(true)],
     ],
     Animation: [
       ["Preview animation", () => setPreview(!preview)],
@@ -651,27 +914,44 @@ export default function App() {
             "V Selection · A Nodes · R Rectangle · O Ellipse · P Pen · B Pencil · J Brush · I Eyedropper · F Fill · H Pan · Ctrl+G Group · Ctrl+S Save · Ctrl+Z Undo · Delete Remove",
           ),
       ],
-      [
-        "About SVG Studio",
-        () =>
-          flash(
-            "SVG Studio 0.1.0 — vector design, illustration, animation and creative automation. Developed by KBRDevUz and contributors. GPL-3.0-only. Development preview; see README for limitations.",
-          ),
-      ],
+      ["About SVG Studio", () => setAbout(true)],
     ],
   };
   return (
-    <main className="studio">
+    <main
+      className="studio"
+      style={
+        {
+          "--layers-width": prefs.leftWidth + "px",
+          "--inspector-width": prefs.rightWidth + "px",
+        } as React.CSSProperties
+      }
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        if (e.dataTransfer.files.length) {
+          e.preventDefault();
+          if (!modalOpen) void importFile(e.dataTransfer.files[0]);
+        }
+      }}
+    >
       <header className="topbar">
-        <div className="brand">
-          <img src="./icon.svg" alt="" />
+        <button
+          className="brand"
+          title="Projects"
+          aria-label="Projects"
+          onClick={() => setHub(true)}
+        >
+          <img src="./logo.webp" alt="" />
           <strong>SVG Studio</strong>
-        </div>
-        <nav className="main-menu">
+        </button>
+        <nav className="main-menu" aria-label="Application menu">
           {Object.entries(menus).map(([label, entries]) => (
             <div className="menu" key={label}>
               <button
                 className={"menu-trigger " + (menu === label ? "active" : "")}
+                aria-expanded={menu === label}
                 onClick={() => setMenu(menu === label ? "" : label)}
               >
                 {label}
@@ -695,9 +975,21 @@ export default function App() {
           ))}
         </nav>
         <div className="spacer" />
+        <IconButton
+          title="Command palette (Ctrl+K)"
+          onClick={() => setPalette(true)}
+        >
+          <Search size={17} />
+        </IconButton>
+        <IconButton
+          title="Workspace settings"
+          onClick={() => setSettings(true)}
+        >
+          <Settings2 size={17} />
+        </IconButton>
         <div className="saved-label">
           {saved ? <Check size={13} /> : <span className="saving-dot" />}
-          {saved ? "Saved locally" : "Saving locally…"}
+          {saved ? "Recovery saved" : "Recovery pending"}
         </div>
         <IconButton title="Toggle theme" onClick={() => setLight(!light)}>
           {light ? <Moon size={17} /> : <Sun size={17} />}
@@ -727,6 +1019,30 @@ export default function App() {
               }}
             >
               Export PNG
+            </button>
+            <button
+              onClick={() => {
+                setMenu("");
+                sketch();
+              }}
+            >
+              Export Sketch
+            </button>
+            <button
+              onClick={() => {
+                setMenu("");
+                exportAnimated();
+              }}
+            >
+              Export animated SVG
+            </button>
+            <button
+              onClick={() => {
+                setMenu("");
+                void frames();
+              }}
+            >
+              Export PNG sequence
             </button>
             <button
               onClick={() => {
@@ -779,8 +1095,63 @@ export default function App() {
           </IconButton>
         </div>
         <div className="spacer" />
+        <div className="workspace-switch">
+          <button
+            title="Design workspace"
+            className={studio === "inspector" && !timeline ? "active" : ""}
+            onClick={() => {
+              setStudio("inspector");
+              setRight(true);
+              setTimeline(false);
+              setTool("select");
+            }}
+          >
+            <PanelsTopLeft size={14} />
+            <span>Design</span>
+          </button>
+          <button
+            title="Motion workspace"
+            className={studio === "inspector" && timeline ? "active" : ""}
+            onClick={() => {
+              setStudio("inspector");
+              setRight(true);
+              setTimeline(true);
+              setTool("select");
+            }}
+          >
+            <MonitorPlay size={14} />
+            <span>Motion</span>
+          </button>
+          <button
+            title="Paint workspace"
+            className={studio === "brush" ? "active" : ""}
+            onClick={() => {
+              activateTool("brush");
+              setTimeline(false);
+            }}
+          >
+            <Paintbrush size={14} />
+            <span>Paint</span>
+          </button>
+        </div>
         <span className="active-tool-label">{toolNames[tool]}</span>
         <div className="toolbar-group">
+          <IconButton
+            title={
+              prefs.renderer === "canvas"
+                ? "Switch to SVG renderer"
+                : "Switch to Canvas2D renderer"
+            }
+            active={prefs.renderer === "canvas"}
+            onClick={() =>
+              setPrefs((p) => ({
+                ...p,
+                renderer: p.renderer === "canvas" ? "svg" : "canvas",
+              }))
+            }
+          >
+            <MonitorPlay size={17} />
+          </IconButton>
           <IconButton title="Grid" active={grid} onClick={() => setGrid(!grid)}>
             <Grid3X3 size={16} />
           </IconButton>
@@ -884,10 +1255,18 @@ export default function App() {
                   select([]);
                 }}
               >
-                {doc.boards.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
+                {[
+                  ...new Set(doc.boards.map((v) => v.pageName ?? "Page 1")),
+                ].map((name) => (
+                  <optgroup key={name} label={name}>
+                    {doc.boards
+                      .filter((v) => (v.pageName ?? "Page 1") === name)
+                      .map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                  </optgroup>
                 ))}
               </select>
             </div>
@@ -979,6 +1358,7 @@ export default function App() {
             time={time}
             preview={preview || playing}
             fitSignal={fitSignal}
+            renderer={prefs.renderer}
           />
           <Timeline
             doc={doc}
@@ -1083,7 +1463,9 @@ export default function App() {
         <span>
           {b.width} × {b.height} px
         </span>
-        <span>{doc.fps} fps</span>
+        <span>
+          {prefs.renderer === "canvas" ? "Canvas2D" : "SVG"} · {doc.fps} fps
+        </span>
         <span>0.1.0 · Development</span>
       </footer>
       <input
@@ -1120,10 +1502,104 @@ export default function App() {
           setSession={setAiSession}
         />
       )}
+      {palette && (
+        <CommandPalette
+          actions={[
+            ...Object.entries(menus).flatMap(([category, entries]) =>
+              entries.map(([label, action]) => ({ category, label, action })),
+            ),
+            ...tools.map((t) => ({
+              category: "Tool",
+              label: toolNames[t.id] + " (" + t.key + ")",
+              action: () => activateTool(t.id),
+            })),
+          ]}
+          close={() => setPalette(false)}
+        />
+      )}
+      {hub && (
+        <ProjectHub
+          close={() => setHub(false)}
+          open={openDocument}
+          create={openDocument}
+          importFile={() => file.current?.click()}
+        />
+      )}
+      {settings && (
+        <PreferencesDialog
+          prefs={{
+            ...prefs,
+            theme: light ? "light" : "dark",
+            grid,
+            snap,
+            timeline,
+          }}
+          change={changePrefs}
+          close={() => setSettings(false)}
+        />
+      )}
+      {assets && (
+        <AssetStudio
+          doc={doc}
+          selected={selected}
+          apply={(next, ids) => {
+            objects(next);
+            if (ids) select(ids);
+          }}
+          close={() => setAssets(false)}
+        />
+      )}
+      {about && (
+        <DialogShell
+          title="About SVG Studio"
+          icon={<Info size={18} />}
+          close={() => setAbout(false)}
+        >
+          <div className="about-studio">
+            <img src="./logo.webp" alt="SVG Studio logo" />
+            <h2>SVG Studio</h2>
+            <p>Version 0.1.0 · Development</p>
+            <p>
+              Open-source vector illustration, motion and creative automation.
+            </p>
+            <p>KBRDevUz and contributors · GPL-3.0-only</p>
+            <a
+              href="https://github.com/KBRDevUz/svg-studio"
+              target="_blank"
+              rel="noreferrer"
+            >
+              GitHub repository
+            </a>
+          </div>
+          <footer>
+            <button className="primary-button" onClick={() => setAbout(false)}>
+              Close
+            </button>
+          </footer>
+        </DialogShell>
+      )}
       {sketchReport && (
         <SketchReport
           report={sketchReport}
-          close={() => setSketchReport(null)}
+          close={() => {
+            setSketchReport(null);
+            setSketchBytes(null);
+          }}
+          onExport={
+            sketchBytes
+              ? () => {
+                  download(
+                    sketchBytes.name,
+                    new Blob([new Uint8Array(sketchBytes.bytes)], {
+                      type: "application/zip",
+                    }),
+                  );
+                  setSketchReport(null);
+                  setSketchBytes(null);
+                  flash("Sketch archive exported");
+                }
+              : undefined
+          }
         />
       )}
     </main>

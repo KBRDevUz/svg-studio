@@ -1,5 +1,7 @@
 # SVG Studio — O‘zbekcha
 
+<img src="frontend/public/logo.webp" alt="SVG Studio logosi" width="112">
+
 **Ochiq kodli vektor dizayn, illyustratsiya, animatsiya va ijodiy avtomatlashtirish muhiti.**
 
 SVG Studio KBRDevUz tomonidan yuritiladigan Rust, React, TypeScript va Tauri 2 asosidagi loyiha. Brauzer hamda desktop muharriri umumiy koddan foydalanadi. Hozirgi 0.1.0 manba kodi rivojlantirish bosqichida: final build va reliz hali tasdiqlanmagan.
@@ -14,7 +16,10 @@ SVG Studio KBRDevUz tomonidan yuritiladigan Rust, React, TypeScript va Tauri 2 a
 - 48 ta procedural vektor brush preset; bosim, qiyalik, o‘lcham, shaffoflik, spacing, grain, scatter, taper va custom presetlar.
 - Rang konvertatsiyasi, palitralar, rang uyg‘unligi, gradientlar, kontrast, rang almashtirish va rasmdan palitra olish.
 - Timeline, keyframe, easing, animatsiya preview, animated SVG (mos xususiyatlar) va PNG frame ZIP.
-- SVG, .svgstudio, raster rasmlar va Sketch fayllarini qisman import; Sketch import hisoboti.
+- SVG, .svgstudio, raster rasmlar va Sketch importi; tahrirlanadigan .sketch ZIP eksporti, sahifa/artboardlar, guruhlar, path, matn, rasmlar va moslik hisoboti. Sketch v146 sxemasi bo‘yicha avtomatik test mavjud; macOS Sketch dasturida ochilishi hali tekshirilmagan.
+- SVG va Canvas2D grafik rejimlari, spatial index, adaptive Bézier tessellation, Rust geometriya moduli, SVG arc/path parsing.
+- Design/Motion/Paint ish muhiti, Project Hub, Ctrl+K buyruq qidiruvi, lokal shablon va asset/style token kutubxonasi, sozlanadigan panellar.
+- Fill/stroke alpha, gradient geometriyasi, soya, blur, blend mode, flip, dash, cap/join va kengaytirilgan matn sozlamalari.
 - AI Studio: 15 provayder konfiguratsiyasi, model ro‘yxati, streaming, 34 prompt, o‘zgarishlarni tasdiqlash yoki rad etish.
 - MCP HTTP client va Rust stdio snapshot server; xavfsiz izolyatsiyalangan WASM plugin muhiti.
 

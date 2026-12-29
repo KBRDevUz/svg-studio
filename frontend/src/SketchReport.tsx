@@ -4,9 +4,11 @@ import { X, Download, FileCheck } from "lucide-react";
 export function SketchReport({
   report,
   close,
+  onExport,
 }: {
   report: CompatibilityReport;
   close: () => void;
+  onExport?: () => void;
 }) {
   return (
     <div className="modal-backdrop">
@@ -17,7 +19,9 @@ export function SketchReport({
       >
         <header>
           <div>
-            <FileCheck size={20} /> Sketch compatibility report
+            <FileCheck size={20} /> Sketch{" "}
+            {report.direction === "export" ? "export" : "import"} compatibility
+            report
           </div>
           <button onClick={close} title="Close report">
             <X size={18} />
@@ -26,7 +30,11 @@ export function SketchReport({
         <div className="report-summary">
           <div>
             <strong>{report.imported}</strong>
-            <span>Editable layers</span>
+            <span>
+              {report.direction === "export"
+                ? "Exported layers"
+                : "Editable layers"}
+            </span>
           </div>
           <div>
             <strong>{report.partial}</strong>
@@ -38,8 +46,10 @@ export function SketchReport({
           </div>
         </div>
         <p>
-          Source version: {report.sourceVersion}. The original Sketch file is
-          unchanged.
+          {report.sourceVersion}.{" "}
+          {report.direction === "export"
+            ? "Review conversion notes before downloading. Your editable source remains unchanged."
+            : "The original Sketch file is unchanged."}
         </p>
         <div className="report-notes">
           {report.notes.map((n, i) => (
@@ -66,9 +76,15 @@ export function SketchReport({
           >
             <Download size={14} /> Export report
           </button>
-          <button className="primary-button" onClick={close}>
-            Continue editing
-          </button>
+          {onExport ? (
+            <button className="primary-button" onClick={onExport}>
+              <Download size={14} /> Download .sketch
+            </button>
+          ) : (
+            <button className="primary-button" onClick={close}>
+              Continue editing
+            </button>
+          )}
         </footer>
       </section>
     </div>

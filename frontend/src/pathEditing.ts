@@ -1,3 +1,4 @@
+import { parseSvgPath } from "./svgPath";
 import {
   Point,
   Shape,
@@ -11,6 +12,19 @@ export function toEditablePath(s: Shape): Shape {
   if (s.kind === "path" && !s.d && !s.regions) return s;
   let points: Point[] = [],
     closed = true;
+  if (s.kind === "path" && s.d) {
+    const contours = parseSvgPath(s.d);
+    if (contours.length !== 1)
+      throw Error(
+        "Compound raw paths cannot be represented by one editable contour",
+      );
+    return {
+      ...s,
+      points: contours[0].points,
+      closed: contours[0].closed,
+      d: "",
+    };
+  }
   if (s.kind === "rect") {
     const r = Math.min(s.radius, s.w / 2, s.h / 2),
       k = 0.552284749831;
@@ -62,14 +76,12 @@ export function toEditablePath(s: Shape): Shape {
   return { ...s, kind: "path", points, closed, d: "", regions: undefined };
 }
 export function reversePoints(p: Point[]): Point[] {
-  return [...p]
-    .reverse()
-    .map((a) => ({
-      x: a.x,
-      y: a.y,
-      ...(a.outX !== undefined ? { inX: a.outX, inY: a.outY ?? 0 } : {}),
-      ...(a.inX !== undefined ? { outX: a.inX, outY: a.inY ?? 0 } : {}),
-    }));
+  return [...p].reverse().map((a) => ({
+    x: a.x,
+    y: a.y,
+    ...(a.outX !== undefined ? { inX: a.outX, inY: a.outY ?? 0 } : {}),
+    ...(a.inX !== undefined ? { outX: a.inX, outY: a.inY ?? 0 } : {}),
+  }));
 }
 export function reversePath(s: Shape): Shape {
   return {

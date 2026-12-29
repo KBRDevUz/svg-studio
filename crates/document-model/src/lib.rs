@@ -29,6 +29,14 @@ pub struct Artboard {
     pub width: f64,
     pub height: f64,
     pub objects: Vec<Object>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub background: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none",rename="backgroundOpacity")]
+    pub background_opacity: Option<f64>,
+    #[serde(default, skip_serializing_if="Option::is_none",rename="pageName")]
+    pub page_name: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none",rename="pageId")]
+    pub page_id: Option<String>,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -48,13 +56,17 @@ pub struct Point {
 pub struct Stop {
     pub offset: f64,
     pub color: String,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub opacity: Option<f64>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct GradientGeometry {pub from:[f64;2],pub to:[f64;2]}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Paint {
     Solid { color: String },
-    Linear { stops: Vec<Stop>, angle: f64 },
-    Radial { stops: Vec<Stop>, angle: f64 },
+    Linear { stops: Vec<Stop>, angle: f64, #[serde(default,skip_serializing_if="Option::is_none")] geometry:Option<GradientGeometry> },
+    Radial { stops: Vec<Stop>, angle: f64, #[serde(default,skip_serializing_if="Option::is_none")] geometry:Option<GradientGeometry> },
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -101,6 +113,43 @@ pub struct Object {
     pub brush: Option<BrushStroke>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_data: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub appearance: Option<Appearance>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub typography: Option<Typography>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all="camelCase")]
+pub struct Appearance {
+    #[serde(default,skip_serializing_if="Option::is_none")] pub fill_opacity:Option<f64>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub stroke_opacity:Option<f64>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub blend:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub cap:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub join:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub dash:Option<Vec<f64>>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub shadow:Option<Shadow>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub blur:Option<f64>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub flip_x:Option<bool>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub flip_y:Option<bool>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Shadow { pub x:f64,pub y:f64,pub blur:f64,pub color:String,pub opacity:f64 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all="camelCase")]
+pub struct Typography {pub family:String,pub weight:f64,pub italic:bool,pub align:String,pub line_height:f64,pub letter_spacing:f64,pub underline:bool,pub strike:bool}
+fn opacity(v:f64)->bool{(0.0..=1.0).contains(&v)}
+fn appearance_valid(a:&Appearance)->bool {
+    a.fill_opacity.is_none_or(opacity)&&a.stroke_opacity.is_none_or(opacity)
+    &&a.blend.as_deref().is_none_or(|v|["normal","multiply","screen","overlay","darken","lighten","color-dodge","color-burn","hard-light","soft-light","difference","exclusion","hue","saturation","color","luminosity"].contains(&v))
+    &&a.cap.as_deref().is_none_or(|v|["butt","round","square"].contains(&v))
+    &&a.join.as_deref().is_none_or(|v|["miter","round","bevel"].contains(&v))
+    &&a.dash.as_ref().is_none_or(|v|v.len()<=16&&v.iter().all(|n|(0.0..=10000.0).contains(n)))
+    &&a.blur.is_none_or(|v|(0.0..=500.0).contains(&v))
+    &&a.shadow.as_ref().is_none_or(|v|v.x.abs()<=10000.0&&v.y.abs()<=10000.0&&(0.0..=500.0).contains(&v.blur)&&color(&v.color)&&v.color!="none"&&opacity(v.opacity))
+}
+fn typography_valid(t:&Typography)->bool{
+    !t.family.trim().is_empty()&&t.family.len()<=800&&t.family.chars().all(|c|c.is_alphanumeric()||" -.,_".contains(c))
+    &&(100.0..=900.0).contains(&t.weight)&&["left","center","right"].contains(&t.align.as_str())&&(0.5..=5.0).contains(&t.line_height)&&(-100.0..=100.0).contains(&t.letter_spacing)
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct BrushConfig {
@@ -208,11 +257,11 @@ fn color(c: &str) -> bool {
 fn validate_paint(p: &Paint) -> bool {
     match p {
         Paint::Solid { color: c } => color(c),
-        Paint::Linear { stops, angle } | Paint::Radial { stops, angle } => {
-            valid_num(*angle)
+        Paint::Linear { stops, angle, geometry } | Paint::Radial { stops, angle, geometry } => {
+            valid_num(*angle) && geometry.as_ref().is_none_or(|g|g.from.iter().chain(g.to.iter()).all(|v|v.abs()<=100.0))
                 && (2..=32).contains(&stops.len())
                 && stops.iter().all(|s| {
-                    (0.0..=1.0).contains(&s.offset) && color(&s.color) && s.color != "none"
+                    (0.0..=1.0).contains(&s.offset) && color(&s.color) && s.color != "none" && s.opacity.is_none_or(opacity)
                 })
         }
     }
@@ -248,7 +297,9 @@ impl Document {
             {
                 return Err("Invalid artboard".into());
             }
+            if board.background.as_ref().is_some_and(|c|!color(c)||c=="none")||board.background_opacity.is_some_and(|v|!opacity(v))||board.page_id.as_ref().is_some_and(|v|v.len()>800)||board.page_name.as_ref().is_some_and(|v|v.len()>800){return Err("Invalid board metadata".into());}
             for s in &board.objects {
+                if s.appearance.as_ref().is_some_and(|a|!appearance_valid(a))||s.typography.as_ref().is_some_and(|t|!typography_valid(t)){return Err("Invalid appearance or typography".into());}
                 if !ids.insert(&s.id)
                     || s.id.len() > 10_000
                     || s.name.len() > 10_000

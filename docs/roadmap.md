@@ -4,10 +4,10 @@ This matrix tracks the 32-section product brief. "Partial" means a real implemen
 
 | Brief section | Current status | Remaining work |
 | --- | --- | --- |
-| 1 Product identity | Established | Product polish, onboarding, brand assets. |
-| 2 Architecture | Partial | Deeper Rust engine crates, shared WASM runtime, GPU backend, platform adapters, mobile. |
-| 3 Professional UI | Partial | Responsive/dockable workspaces, commands, customizable layout, preferences and richer panels. |
-| 4 Document | Partial | Native atomic save, pages, tabs, templates, recent files, revisions, recovery safeguards. |
+| 1 Product identity | Established | Product polish and onboarding; supplied logo integrated. |
+| 2 Architecture | Partial | Native geometry crate added; deeper Rust engine, shared WASM runtime, GPU backend, platform adapters, mobile. |
+| 3 Professional UI | Partial | Design/Motion/Paint layouts, project hub, command palette and preferences implemented; dockable panels, shortcuts customization and touch QA remain. |
+| 4 Document | Partial | Named pages, artboards, templates and local recent snapshots implemented; native atomic save, tabs, revisions, recovery safeguards remain. |
 | 5 Vector engine | Partial | Exact curve topology, offset, stroke outline, masks, clipping, live boolean groups and precision transforms. |
 | 6 30+ vector tools | Partial | Complete requested tool catalog, knife/scissor workflows and precision/interaction QA. |
 | 7 40+ brushes | 48 procedural presets | Physical paint, imported custom tip assets, dynamics, advanced stroke editing and realistic stylus QA. |
@@ -17,17 +17,17 @@ This matrix tracks the 32-section product brief. "Partial" means a real implemen
 | 11 Typography | Partial | Professional font management, shaping, text-on-path, typography controls and text styles. |
 | 12 Objects/layers | Partial | Independent group transforms, masks, blend modes, dependencies and constraints. |
 | 13 Animation | Partial | Full channel set, curves editor, motion paths, markers, loops, visibility, audio/video and export parity. |
-| 14 Sketch | Partial, high priority | Real fixture matrix, fidelity, symbols/styles/overrides, version support, save/export round-trip. |
+| 14 Sketch | Partial, high priority | Editable ZIP writer and pinned v146 schema validation added; real fixture matrix, native Sketch open, live symbols/styles/overrides, full multi-version fidelity remain. |
 | 15 Import/export | Partial | PDF, vector interchange formats, optimized SVG, animated formats, video and batch export. |
-| 16 Asset/icon studio | Open | Libraries, searchable assets, reusable symbols, icon export and management. |
+| 16 Asset/icon studio | Partial | Local reusable assets and style library implemented; linked symbols, icon export and advanced management remain. |
 | 17 AI infrastructure | Partial | Live API tests, secure OS vault, custom structured provider support, multimodal workflows, advanced history. |
 | 18 Prompt library | 34 templates | User libraries, prompt editing/versioning, richer context and export. |
 | 19 MCP | Partial | OAuth, stdio client, full transport compatibility, live document integration and richer capabilities. |
 | 20 Plugins | Partial | Professional SDK, docs, permission audit, signing, update distribution and independent sandbox review. |
-| 21 Components/design systems | Open | Component instances, variants, tokens, constraints and reuse. |
-| 22 Workflow | Partial | Command palette, keyboard configuration, presets, batch automation and professional guides. |
+| 21 Components/design systems | Partial | Local style tokens and reusable asset copies; live component instances, variants and constraints remain. |
+| 22 Workflow | Partial | Command palette and project presets implemented; keyboard configuration, batch automation and guides remain. |
 | 23 Cloud/collaboration | Open/optional | Identity, sync, conflict resolution, shared editing and privacy design. |
-| 24 Performance | Open | Large artwork benchmarks, spatial index, incremental rendering/GPU, memory/latency budgets. |
+| 24 Performance | Partial | Canvas2D and spatial index implemented; large artwork benchmarks, incremental rendering/GPU and memory/latency budgets remain. |
 | 25 Security/integrity | Partial | Further adversarial imports, native storage safety, key vault, dependency review and fuzzing. |
 | 26 Accessibility | Partial | Keyboard-only, screen readers, contrast, touch and usability tests. |
 | 27 QA | Partial | Unit/browser/Rust regressions exist; expand fixtures, visual regression, cross-platform runtime and install/uninstall smoke. |

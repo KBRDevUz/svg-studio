@@ -2612,6 +2612,7 @@ name = "svgstudio-desktop"
 version = "0.1.0"
 dependencies = [
  "svgstudio-document-model",
+ "svgstudio-geometry",
  "tauri",
  "tauri-build",
 ]
@@ -2622,6 +2623,14 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "svgstudio-geometry"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "svgstudio-document-model",
 ]
 
 [[package]]

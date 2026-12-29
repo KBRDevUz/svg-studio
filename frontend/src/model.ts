@@ -8,10 +8,72 @@ export type Point = {
   outX?: number;
   outY?: number;
 };
-export type Stop = { offset: number; color: string };
+export type Stop = { offset: number; color: string; opacity?: number };
+export type GradientGeometry = { from: [number, number]; to: [number, number] };
+export const blendModes = [
+  "normal",
+  "multiply",
+  "screen",
+  "overlay",
+  "darken",
+  "lighten",
+  "color-dodge",
+  "color-burn",
+  "hard-light",
+  "soft-light",
+  "difference",
+  "exclusion",
+  "hue",
+  "saturation",
+  "color",
+  "luminosity",
+] as const;
+export type Appearance = {
+  fillOpacity?: number;
+  strokeOpacity?: number;
+  blend?: (typeof blendModes)[number];
+  cap?: "butt" | "round" | "square";
+  join?: "miter" | "round" | "bevel";
+  dash?: number[];
+  shadow?: {
+    x: number;
+    y: number;
+    blur: number;
+    color: string;
+    opacity: number;
+  };
+  blur?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+};
+export type Typography = {
+  family: string;
+  weight: number;
+  italic: boolean;
+  align: "left" | "center" | "right";
+  lineHeight: number;
+  letterSpacing: number;
+  underline: boolean;
+  strike: boolean;
+};
+export const defaultTypography: Typography = {
+  family: "sans-serif",
+  weight: 400,
+  italic: false,
+  align: "left",
+  lineHeight: 1.2,
+  letterSpacing: 0,
+  underline: false,
+  strike: false,
+};
 export type Paint =
   | { kind: "solid"; color: string }
-  | { kind: "linear" | "radial"; stops: Stop[]; angle: number };
+  | {
+      kind: "linear" | "radial";
+      stops: Stop[];
+      angle: number;
+      geometry?: GradientGeometry;
+    };
 export type Kind =
   | "rect"
   | "ellipse"
@@ -47,6 +109,8 @@ export type Shape = {
   evenOdd?: boolean;
   brush?: BrushStroke;
   imageData?: string;
+  appearance?: Appearance;
+  typography?: Typography;
 };
 export type Keyframe = {
   time: number;
@@ -77,6 +141,10 @@ export type Board = {
   width: number;
   height: number;
   objects: Shape[];
+  background?: string;
+  backgroundOpacity?: number;
+  pageName?: string;
+  pageId?: string;
 };
 export type Document = {
   version: 1;
@@ -260,6 +328,8 @@ export const clamp = (n: number, min: number, max: number) =>
   Math.max(min, Math.min(max, n));
 export const validColor = (v: unknown): v is string =>
   typeof v === "string" && /^(?:none|#[0-9a-f]{6}|#[0-9a-f]{3})$/i.test(v);
+const unit = (n: unknown): n is number =>
+  typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1;
 const num = (n: unknown): n is number =>
   typeof n === "number" && Number.isFinite(n) && Math.abs(n) <= 1e7;
 const str = (x: unknown, n = 10000): x is string =>
@@ -315,6 +385,14 @@ export function parseDocument(raw: string): Document {
       b.objects.length > 10000
     )
       throw Error("Invalid artboard");
+    if (
+      (b.background !== undefined &&
+        (!validColor(b.background) || b.background === "none")) ||
+      (b.backgroundOpacity !== undefined && !unit(b.backgroundOpacity)) ||
+      (b.pageName !== undefined && !str(b.pageName, 200)) ||
+      (b.pageId !== undefined && !str(b.pageId, 200))
+    )
+      throw Error("Invalid board metadata");
     ids.add(b.id);
     for (const s of b.objects) {
       if (
@@ -405,6 +483,70 @@ export function parseDocument(raw: string): Document {
           }
         }
       }
+      if (s.appearance !== undefined) {
+        const a = s.appearance;
+        if (
+          !record(a) ||
+          (["fillOpacity", "strokeOpacity"] as const).some(
+            (k) => a[k] !== undefined && !unit(a[k]),
+          ) ||
+          (a.blend !== undefined &&
+            !blendModes.includes(a.blend as (typeof blendModes)[number])) ||
+          (a.cap !== undefined &&
+            !["butt", "round", "square"].includes(String(a.cap))) ||
+          (a.join !== undefined &&
+            !["miter", "round", "bevel"].includes(String(a.join))) ||
+          (a.dash !== undefined &&
+            (!Array.isArray(a.dash) ||
+              a.dash.length > 16 ||
+              a.dash.some((n) => !num(n) || n < 0 || n > 10000))) ||
+          (a.blur !== undefined &&
+            (!num(a.blur) || a.blur < 0 || a.blur > 500)) ||
+          ["flipX", "flipY"].some(
+            (k) => a[k] !== undefined && typeof a[k] !== "boolean",
+          )
+        )
+          throw Error("Invalid appearance");
+        if (a.shadow !== undefined) {
+          const v = a.shadow;
+          if (
+            !record(v) ||
+            !num(v.x) ||
+            !num(v.y) ||
+            Math.abs(v.x) > 10000 ||
+            Math.abs(v.y) > 10000 ||
+            !num(v.blur) ||
+            v.blur < 0 ||
+            v.blur > 500 ||
+            !validColor(v.color) ||
+            v.color === "none" ||
+            !unit(v.opacity)
+          )
+            throw Error("Invalid shadow");
+        }
+      }
+      if (s.typography !== undefined) {
+        const t = s.typography;
+        if (
+          !record(t) ||
+          !str(t.family, 200) ||
+          !t.family.trim() ||
+          !/^[-\p{L}\p{N} ., _]+$/u.test(t.family) ||
+          !num(t.weight) ||
+          t.weight < 100 ||
+          t.weight > 900 ||
+          !["left", "center", "right"].includes(String(t.align)) ||
+          !num(t.lineHeight) ||
+          t.lineHeight < 0.5 ||
+          t.lineHeight > 5 ||
+          !num(t.letterSpacing) ||
+          Math.abs(t.letterSpacing) > 100 ||
+          ["italic", "underline", "strike"].some(
+            (k) => typeof t[k] !== "boolean",
+          )
+        )
+          throw Error("Invalid typography");
+      }
       const f = s.fill;
       if (
         !record(f) ||
@@ -412,6 +554,14 @@ export function parseDocument(raw: string): Document {
           (f.kind === "solid" && validColor(f.color)) ||
           (["linear", "radial"].includes(String(f.kind)) &&
             num(f.angle) &&
+            (f.geometry === undefined ||
+              (record(f.geometry) &&
+                [f.geometry.from, f.geometry.to].every(
+                  (p) =>
+                    Array.isArray(p) &&
+                    p.length === 2 &&
+                    p.every((v) => num(v) && Math.abs(v) <= 100),
+                ))) &&
             Array.isArray(f.stops) &&
             f.stops.length >= 2 &&
             f.stops.length <= 32 &&
@@ -422,7 +572,8 @@ export function parseDocument(raw: string): Document {
                 t.offset >= 0 &&
                 t.offset <= 1 &&
                 validColor(t.color) &&
-                t.color !== "none",
+                t.color !== "none" &&
+                (t.opacity === undefined || unit(t.opacity)),
             ))
         )
       )

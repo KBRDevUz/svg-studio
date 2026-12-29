@@ -1,4 +1,11 @@
 import {
+  gradientAttributes,
+  shapeTransform,
+  textLayout,
+  effectsMarkup,
+  appearanceMarkup,
+} from "./renderStyle";
+import {
   activeBoard,
   Document,
   Shape,
@@ -12,6 +19,9 @@ import {
   pathFromPoints,
   Point,
   parseDocument,
+  defaultTypography,
+  blendModes,
+  Appearance,
 } from "./model";
 const esc = (s: string) =>
   s
@@ -31,15 +41,21 @@ export function gradientMarkup(s: Shape) {
     ' id="' +
     gradientId(s.id) +
     '" ' +
-    (tag === "linearGradient"
-      ? 'gradientTransform="rotate(' + f.angle + ' .5 .5)"'
-      : "") +
+    Object.entries(gradientAttributes(f))
+      .map(([k, v]) => k + '="' + v + '"')
+      .join(" ") +
     ">" +
     [...f.stops]
       .sort((a, b) => a.offset - b.offset)
       .map(
         (t) =>
-          '<stop offset="' + t.offset + '" stop-color="' + esc(t.color) + '"/>',
+          '<stop offset="' +
+          t.offset +
+          '" stop-color="' +
+          esc(t.color) +
+          '" stop-opacity="' +
+          (t.opacity ?? 1) +
+          '"/>',
       )
       .join("") +
     "</" +
@@ -64,8 +80,15 @@ export function svgMarkup(d: Document, selected?: string[]) {
     " " +
     b.height +
     '"><defs>' +
-    objects.map(gradientMarkup).join("") +
+    objects.map((s) => gradientMarkup(s) + effectsMarkup(s)).join("") +
     "</defs>" +
+    (b.background
+      ? '<rect width="100%" height="100%" fill="' +
+        esc(b.background) +
+        '" opacity="' +
+        (b.backgroundOpacity ?? 1) +
+        '"/>'
+      : "") +
     objects
       .map((s) => {
         let inner = "";
@@ -127,15 +150,43 @@ export function svgMarkup(d: Document, selected?: string[]) {
               esc(s.imageData ?? "") +
               '" preserveAspectRatio="none"/>';
             break;
-          case "text":
+          case "text": {
+            const t = textLayout(s);
             inner =
-              '<text y="' +
+              '<text x="' +
+              t.x +
+              '" y="' +
               s.fontSize +
               '" font-size="' +
               s.fontSize +
-              '" font-family="sans-serif">' +
-              esc(s.text) +
+              '" font-family="' +
+              esc(t.family) +
+              '" font-weight="' +
+              t.weight +
+              '" font-style="' +
+              (t.italic ? "italic" : "normal") +
+              '" text-anchor="' +
+              t.anchor +
+              '" letter-spacing="' +
+              t.letterSpacing +
+              '" text-decoration="' +
+              t.decoration +
+              '">' +
+              t.lines
+                .map(
+                  (line, i) =>
+                    '<tspan x="' +
+                    t.x +
+                    '" y="' +
+                    (s.fontSize + i * s.fontSize * t.lineHeight) +
+                    '">' +
+                    esc(line) +
+                    "</tspan>",
+                )
+                .join("") +
               "</text>";
+            break;
+          }
         }
         return (
           '<g data-name="' +
@@ -144,17 +195,9 @@ export function svgMarkup(d: Document, selected?: string[]) {
           s.w +
           '" data-height="' +
           s.h +
-          '" transform="translate(' +
-          s.x +
-          " " +
-          s.y +
-          ") rotate(" +
-          s.rotation +
-          " " +
-          s.w / 2 +
-          " " +
-          s.h / 2 +
-          ')" fill="' +
+          '" transform="' +
+          esc(shapeTransform(s)) +
+          '" fill="' +
           esc(fillValue(s)) +
           '" stroke="' +
           esc(s.stroke) +
@@ -162,7 +205,9 @@ export function svgMarkup(d: Document, selected?: string[]) {
           s.strokeWidth +
           '" opacity="' +
           s.opacity +
-          '">' +
+          '"' +
+          appearanceMarkup(s) +
+          " >" +
           inner +
           "</g>"
         );
@@ -246,6 +291,7 @@ export function importSvg(raw: string): {
     throw Error("Unsupported paint: " + v);
   };
   const gradients = new Map<string, Paint>();
+  const filters = new Map<string, Appearance>();
   const allowed = (el: Element, attrs: string[]) => {
     if (el.namespaceURI !== "http://www.w3.org/2000/svg")
       throw Error("Foreign SVG elements are not supported");
@@ -260,9 +306,56 @@ export function importSvg(raw: string): {
   )) {
     allowed(defs, []);
     for (const g of Array.from(defs.children)) {
+      if (g.localName === "filter") {
+        allowed(g, [
+          "id",
+          "filterUnits",
+          "x",
+          "y",
+          "width",
+          "height",
+          "color-interpolation-filters",
+        ]);
+        const id = g.getAttribute("id");
+        if (!id || filters.has(id)) throw Error("Invalid filter ID");
+        const opts: Appearance = {};
+        for (const effect of Array.from(g.children)) {
+          if (effect.localName === "feGaussianBlur") {
+            allowed(effect, ["stdDeviation"]);
+            opts.blur = n(effect, "stdDeviation") * 2;
+          } else if (effect.localName === "feDropShadow") {
+            allowed(effect, [
+              "dx",
+              "dy",
+              "stdDeviation",
+              "flood-color",
+              "flood-opacity",
+            ]);
+            opts.shadow = {
+              x: n(effect, "dx"),
+              y: n(effect, "dy"),
+              blur: n(effect, "stdDeviation") * 2,
+              color: color(effect.getAttribute("flood-color"), "#000000"),
+              opacity: n(effect, "flood-opacity", 1),
+            };
+          } else throw Error("Unsupported SVG filter: " + effect.localName);
+        }
+        filters.set(id, opts);
+        continue;
+      }
       if (g.localName !== "linearGradient" && g.localName !== "radialGradient")
         throw Error("Unsupported SVG definition: " + g.localName);
-      allowed(g, ["id", "gradientTransform"]);
+      allowed(g, [
+        "id",
+        "gradientTransform",
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "cx",
+        "cy",
+        "r",
+      ]);
       const id = g.getAttribute("id");
       if (!id || gradients.has(id)) throw Error("Invalid gradient id");
       let angle = 0;
@@ -275,7 +368,7 @@ export function importSvg(raw: string): {
       }
       const stops = Array.from(g.children).map((t) => {
         if (t.localName !== "stop") throw Error("Invalid gradient stop");
-        allowed(t, ["offset", "stop-color"]);
+        allowed(t, ["offset", "stop-color", "stop-opacity"]);
         const at = t.getAttribute("offset") ?? "0";
         const offset = at.endsWith("%")
           ? Number(at.slice(0, -1)) / 100
@@ -283,12 +376,32 @@ export function importSvg(raw: string): {
         return {
           offset,
           color: color(t.getAttribute("stop-color"), "#000000"),
+          opacity: n(t, "stop-opacity", 1),
         };
       });
+      const coord = (k: string, def: number) => {
+        const v = g.getAttribute(k);
+        return v?.endsWith("%") ? Number(v.slice(0, -1)) / 100 : n(g, k, def);
+      };
+      const geometry = transform
+        ? undefined
+        : g.localName === "linearGradient"
+          ? {
+              from: [coord("x1", 0), coord("y1", 0)] as [number, number],
+              to: [coord("x2", 1), coord("y2", 0)] as [number, number],
+            }
+          : {
+              from: [coord("cx", 0.5), coord("cy", 0.5)] as [number, number],
+              to: [coord("cx", 0.5) + coord("r", 0.5), coord("cy", 0.5)] as [
+                number,
+                number,
+              ],
+            };
       gradients.set(id, {
         kind: g.localName === "linearGradient" ? "linear" : "radial",
         stops,
         angle,
+        geometry,
       });
     }
   }
@@ -313,6 +426,7 @@ export function importSvg(raw: string): {
     centerX: number;
     centerY: number;
     name: string;
+    appearance?: Appearance;
     w?: number;
     h?: number;
   };
@@ -326,6 +440,13 @@ export function importSvg(raw: string): {
     "data-width",
     "data-height",
     "transform",
+    "fill-opacity",
+    "stroke-opacity",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-dasharray",
+    "style",
+    "filter",
   ];
   function walk(el: Element, inherit: Style) {
     const tag = el.localName;
@@ -344,7 +465,17 @@ export function importSvg(raw: string): {
       polygon: ["points"],
       polyline: ["points"],
       path: ["d", "fill-rule"],
-      text: ["x", "y", "font-size", "font-family"],
+      text: [
+        "x",
+        "y",
+        "font-size",
+        "font-family",
+        "font-weight",
+        "font-style",
+        "text-anchor",
+        "letter-spacing",
+        "text-decoration",
+      ],
       image: ["x", "y", "width", "height", "href", "preserveAspectRatio"],
     };
     if (!(tag in attrs)) throw Error("Unsupported SVG element: " + tag);
@@ -358,10 +489,57 @@ export function importSvg(raw: string): {
       name:
         el.getAttribute("data-name") || el.getAttribute("id") || inherit.name,
     };
+    const appearance: Appearance = { ...inherit.appearance };
+    if (el.hasAttribute("fill-opacity"))
+      appearance.fillOpacity = n(el, "fill-opacity");
+    if (el.hasAttribute("stroke-opacity"))
+      appearance.strokeOpacity = n(el, "stroke-opacity");
+    if (el.hasAttribute("stroke-linecap"))
+      appearance.cap = el.getAttribute("stroke-linecap") as Appearance["cap"];
+    if (el.hasAttribute("stroke-linejoin"))
+      appearance.join = el.getAttribute(
+        "stroke-linejoin",
+      ) as Appearance["join"];
+    if (el.hasAttribute("stroke-dasharray"))
+      appearance.dash = el
+        .getAttribute("stroke-dasharray")!
+        .split(/[ ,]+/)
+        .map(Number);
+    if (el.hasAttribute("style")) {
+      const m = /^mix-blend-mode:([a-z-]+)$/.exec(el.getAttribute("style")!);
+      if (!m || !blendModes.includes(m[1] as any))
+        throw Error("Unsupported SVG style");
+      appearance.blend = m[1] as Appearance["blend"];
+    }
+    if (el.hasAttribute("filter")) {
+      const m = /^url\(#([A-Za-z0-9_-]+)\)$/.exec(el.getAttribute("filter")!);
+      if (!m || !filters.has(m[1])) throw Error("Unsupported filter reference");
+      Object.assign(appearance, filters.get(m[1]));
+    }
+    if (Object.keys(appearance).length) state.appearance = appearance;
     if (el.hasAttribute("data-width")) state.w = n(el, "data-width");
     if (el.hasAttribute("data-height")) state.h = n(el, "data-height");
-    const transform = el.getAttribute("transform");
+    let transform = el.getAttribute("transform");
     if (transform) {
+      const flip =
+        / translate\(([-+\d.eE]+) ([-+\d.eE]+)\) scale\((-?1) (-?1)\) translate\(([-+\d.eE]+) ([-+\d.eE]+)\)$/.exec(
+          transform,
+        );
+      if (
+        flip &&
+        Number(flip[1]) === -Number(flip[5]) &&
+        Number(flip[2]) === -Number(flip[6]) &&
+        Number(flip[1]) === state.w! / 2 &&
+        Number(flip[2]) === state.h! / 2
+      ) {
+        state.appearance = {
+          ...state.appearance,
+          flipX: flip[3] === "-1",
+          flipY: flip[4] === "-1",
+        };
+        transform = transform.slice(0, flip.index);
+      }
+
       const m =
         /^translate\(\s*([-+\d.eE]+)[ ,]+([-+\d.eE]+)\s*\)(?:\s+rotate\(\s*([-+\d.eE]+)[ ,]+([-+\d.eE]+)[ ,]+([-+\d.eE]+)\s*\))?$/.exec(
           transform,
@@ -467,26 +645,70 @@ export function importSvg(raw: string): {
         s.imageData = href;
         break;
       }
-      case "text":
-        if (
-          el.children.length ||
-          (el.getAttribute("font-family") &&
-            el.getAttribute("font-family") !== "sans-serif")
-        )
-          throw Error("Complex text or font family is not supported");
-        {
-          const fs = n(el, "font-size", 16);
-          s = shape(
-            "text",
-            n(el, "x"),
-            n(el, "y") - fs,
-            state.w ?? Math.max(1, (el.textContent ?? "").length * fs * 0.6),
-            state.h ?? fs * 1.4,
-          );
-          s.fontSize = fs;
-          s.text = el.textContent ?? "";
-          break;
+      case "text": {
+        const fs = n(el, "font-size", 16),
+          family = el.getAttribute("font-family") ?? "sans-serif",
+          anchor = el.getAttribute("text-anchor") ?? "start",
+          align =
+            anchor === "middle"
+              ? "center"
+              : anchor === "end"
+                ? "right"
+                : "left";
+        if (!["start", "middle", "end"].includes(anchor))
+          throw Error("Unsupported text anchor");
+        const lines = Array.from(el.children);
+        for (const t of lines) {
+          if (t.localName !== "tspan" || t.children.length)
+            throw Error("Complex SVG text not supported");
+          allowed(t, ["x", "y"]);
         }
+        const width =
+            state.w ?? Math.max(1, (el.textContent ?? "").length * fs * 0.6),
+          firstX = lines.length ? n(lines[0], "x", n(el, "x")) : n(el, "x"),
+          firstY = lines.length ? n(lines[0], "y", n(el, "y")) : n(el, "y");
+        const lineHeight =
+          lines.length > 1 ? (n(lines[1], "y") - firstY) / fs : 1.2;
+        if (
+          lines.some(
+            (t, i) =>
+              Math.abs(n(t, "x") - firstX) > 0.01 ||
+              Math.abs(n(t, "y") - firstY - i * fs * lineHeight) > 0.01,
+          )
+        )
+          throw Error("Unsupported text span layout");
+        s = shape(
+          "text",
+          firstX -
+            (align === "center" ? width / 2 : align === "right" ? width : 0),
+          firstY - fs,
+          width,
+          state.h ?? fs * lineHeight * Math.max(1, lines.length),
+        );
+        s.fontSize = fs;
+        s.text = lines.length
+          ? lines.map((t) => t.textContent ?? "").join("\n")
+          : (el.textContent ?? "");
+        const weight = el.getAttribute("font-weight"),
+          decoration = el.getAttribute("text-decoration") ?? "none";
+        s.typography = {
+          ...defaultTypography,
+          family,
+          align,
+          weight:
+            weight === "bold"
+              ? 700
+              : weight === "normal" || weight === null
+                ? 400
+                : Number(weight),
+          italic: el.getAttribute("font-style") === "italic",
+          lineHeight,
+          letterSpacing: n(el, "letter-spacing"),
+          underline: decoration.includes("underline"),
+          strike: decoration.includes("line-through"),
+        };
+        break;
+      }
       default:
         throw Error("Unsupported SVG element: " + tag);
     }
@@ -508,6 +730,7 @@ export function importSvg(raw: string): {
     s.stroke = state.stroke;
     s.strokeWidth = state.width;
     s.opacity = state.opacity;
+    s.appearance = state.appearance;
     b.objects.push(s);
   }
   walk(root, {

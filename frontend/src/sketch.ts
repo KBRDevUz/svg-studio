@@ -11,11 +11,16 @@ import {
   uid,
   clamp,
   parseDocument,
+  Appearance,
+  defaultTypography,
+  polygonPoints,
 } from "./model";
 import { bytesDataUrl } from "./images";
+import { booleanShapes } from "./geometry";
 type J = Record<string, unknown>;
 export type CompatibilityReport = {
   format: "Sketch";
+  direction?: "import" | "export";
   sourceVersion: string;
   imported: number;
   partial: number;
@@ -68,10 +73,18 @@ function frame(layer: J) {
     h: clamp(num(f.height, 1), 1, 16384),
   };
 }
-type Transform = { x: number; y: number; angle: number };
+type Transform = {
+  x: number;
+  y: number;
+  angle: number;
+  flip?: number;
+  scale?: number;
+};
 const origin: Transform = { x: 0, y: 0, angle: 0 };
 function transformPoint(t: Transform, x: number, y: number) {
   const a = (t.angle * Math.PI) / 180;
+  x *= t.scale ?? 1;
+  y *= (t.scale ?? 1) * (t.flip ?? 1);
   return {
     x: t.x + x * Math.cos(a) - y * Math.sin(a),
     y: t.y + x * Math.sin(a) + y * Math.cos(a),
@@ -81,12 +94,53 @@ function compose(
   parent: Transform,
   f: ReturnType<typeof frame>,
   rotation: number,
+  flipX = false,
+  flipY = false,
 ): Transform {
-  const a = (rotation * Math.PI) / 180,
-    dx = f.x + f.w / 2 - ((f.w / 2) * Math.cos(a) - (f.h / 2) * Math.sin(a)),
-    dy = f.y + f.h / 2 - ((f.w / 2) * Math.sin(a) + (f.h / 2) * Math.cos(a));
-  return { ...transformPoint(parent, dx, dy), angle: parent.angle + rotation };
+  const center = transformPoint(parent, f.x + f.w / 2, f.y + f.h / 2),
+    flip = (parent.flip ?? 1) * (flipX ? -1 : 1) * (flipY ? -1 : 1),
+    angle = parent.angle + (parent.flip ?? 1) * (rotation + (flipX ? 180 : 0));
+  const t = { x: 0, y: 0, angle, flip, scale: parent.scale ?? 1 },
+    mid = transformPoint(t, f.w / 2, f.h / 2);
+  return { ...t, x: center.x - mid.x, y: center.y - mid.y };
 }
+function curvePoints(layer: J, w: number, h: number): Point[] {
+  const src = arr(layer.points);
+  if (src.length > 20000) throw Error("Sketch path point budget exceeded");
+  return src.map((v) => {
+    const p = rec(v),
+      q = parsePoint(p.point, w, h);
+    if (p.hasCurveFrom) {
+      const a = parsePoint(p.curveFrom, w, h);
+      q.inX = a.x - q.x;
+      q.inY = a.y - q.y;
+    }
+    if (p.hasCurveTo) {
+      const a = parsePoint(p.curveTo, w, h);
+      q.outX = a.x - q.x;
+      q.outY = a.y - q.y;
+    }
+    return q;
+  });
+}
+const blendList = [
+  "normal",
+  "darken",
+  "multiply",
+  "color-burn",
+  "lighten",
+  "screen",
+  "color-dodge",
+  "overlay",
+  "soft-light",
+  "hard-light",
+  "difference",
+  "exclusion",
+  "hue",
+  "saturation",
+  "color",
+  "luminosity",
+] as const;
 export function importSketch(
   bytes: Uint8Array,
   fileName = "Imported Sketch document",
@@ -135,6 +189,7 @@ export function importSketch(
     source = json("document.json");
   const report: CompatibilityReport = {
     format: "Sketch",
+    direction: "import",
     sourceVersion: str(
       metadata.appVersion,
       String(metadata.version ?? "unknown"),
@@ -157,8 +212,46 @@ export function importSketch(
   note(
     "info",
     "Document",
-    "Sketch archive retained on disk; SVG Studio imports supported content into a new document. Unsupported shared styles, text runs and symbols are not silently interpreted.",
+    "Sketch source is not modified. Editable content is converted into a native document; inspect fidelity notes before exporting.",
   );
+  const styles = new Map<string, J>(),
+    symbols = new Map<string, J>();
+  for (const container of [source.layerStyles, source.layerTextStyles])
+    for (const item of arr(rec(container).objects).map(rec)) {
+      const id = str(item.do_objectID);
+      if (id) styles.set(id, rec(item.value));
+    }
+  for (const item of [
+    ...arr(source.foreignLayerStyles),
+    ...arr(source.foreignTextStyles),
+  ].map(rec)) {
+    const entry = rec(item.localSharedStyle ?? item.sharedStyle);
+    if (str(entry.do_objectID))
+      styles.set(str(entry.do_objectID), rec(entry.value));
+  }
+  for (const item of arr(source.foreignSymbols).map(rec)) {
+    const m = rec(item.symbolMaster ?? item.originalMaster);
+    if (str(m.symbolID)) symbols.set(str(m.symbolID), m);
+  }
+  function indexSymbols(layers: unknown[], depth = 0) {
+    if (depth > 16) throw Error("Sketch symbol nesting exceeds limit");
+    for (const value of layers) {
+      const l = rec(value);
+      if (l._class === "symbolMaster" && str(l.symbolID))
+        symbols.set(str(l.symbolID), l);
+      if (Array.isArray(l.layers)) indexSymbols(l.layers, depth + 1);
+    }
+  }
+  for (const path of Object.keys(files).filter((n) =>
+    /^pages\/[^/]+\.json$/.test(n),
+  ))
+    indexSymbols(arr(json(path).layers));
+  function resolve(layer: J): J {
+    const ref = str(layer.sharedStyleID),
+      shared = styles.get(ref);
+    if (!shared) return layer;
+    return { ...layer, style: { ...shared, ...rec(layer.style) } };
+  }
   const doc = newDocument();
   doc.name = fileName.replace(/\.sketch$/i, "");
   doc.boards = [];
@@ -174,8 +267,6 @@ export function importSketch(
     const fill = fills[fills.length - 1];
     if (!fill) return solid("none");
     if (num(fill.fillType) === 0) {
-      if (num(rec(fill.color).alpha, 1) !== 1)
-        note("partial", name, "Fill alpha approximated by object opacity.");
       return solid(rgb(fill.color));
     }
     if (num(fill.fillType) === 1) {
@@ -189,24 +280,120 @@ export function importSketch(
         .slice(0, 32)
         .map((s) => {
           const v = rec(s);
-          return { offset: clamp(num(v.position), 0, 1), color: rgb(v.color) };
+          return {
+            offset: clamp(num(v.position), 0, 1),
+            color: rgb(v.color),
+            opacity: clamp(num(rec(v.color).alpha, 1), 0, 1),
+          };
         });
       if (stops.length < 2) return solid(stops[0]?.color ?? "#000000");
-      let angle = 0;
+      let angle = 0,
+        geometry: Extract<Paint, { kind: "linear" | "radial" }>["geometry"];
       try {
         const from = parsePoint(g.from, 1, 1),
           to = parsePoint(g.to, 1, 1);
+        if ([from.x, from.y, to.x, to.y].every((v) => Math.abs(v) <= 100))
+          geometry = { from: [from.x, from.y], to: [to.x, to.y] };
         angle = (Math.atan2(to.y - from.y, to.x - from.x) * 180) / Math.PI;
-      } catch {}
-      note(
-        "partial",
-        name,
-        "Gradient stop colors imported; exact Sketch gradient positions/alpha approximated.",
-      );
-      return { kind: type === 0 ? "linear" : "radial", stops, angle };
+      } catch {
+        note("partial", name, "Invalid gradient positions; defaults used.");
+      }
+      if (type === 1 && num(g.elipseLength, 1) !== 1)
+        note("partial", name, "Elliptic radial gradient aspect approximated.");
+      return { kind: type === 0 ? "linear" : "radial", stops, angle, geometry };
     }
     note("partial", name, "Pattern or image fill not converted.");
     return solid("none");
+  }
+  function styleShape(s: Shape, layer: J, name: string, parentOpacity: number) {
+    const style = rec(layer.style),
+      ctx = rec(style.contextSettings);
+    s.opacity = clamp(num(ctx.opacity, 1) * parentOpacity, 0, 1);
+    const appearance: Appearance = { ...s.appearance };
+    const blend = blendList[num(ctx.blendMode)];
+    if (blend && blend !== "normal") appearance.blend = blend;
+    else if (num(ctx.blendMode) > 15)
+      note("partial", name, "Unsupported blend mode; Normal used.");
+    const fill = arr(style.fills)
+      .map(rec)
+      .filter((f) => f.isEnabled !== false)
+      .at(-1);
+    if (fill)
+      appearance.fillOpacity = clamp(
+        num(rec(fill.contextSettings).opacity, 1) *
+          (num(fill.fillType) === 0 ? num(rec(fill.color).alpha, 1) : 1),
+        0,
+        1,
+      );
+    const borders = arr(style.borders)
+        .map(rec)
+        .filter((b) => b.isEnabled !== false),
+      border = borders.at(-1);
+    if (border) {
+      s.stroke = rgb(border.color);
+      s.strokeWidth = clamp(num(border.thickness, 1), 0, 1000);
+      appearance.strokeOpacity = clamp(
+        num(rec(border.contextSettings).opacity, 1) *
+          num(rec(border.color).alpha, 1),
+        0,
+        1,
+      );
+      if (
+        borders.length > 1 ||
+        num(border.fillType) !== 0 ||
+        num(border.position) !== 0
+      )
+        note("partial", name, "Only topmost solid centered border retained.");
+    } else {
+      s.stroke = "none";
+      s.strokeWidth = 0;
+    }
+    const opts = rec(style.borderOptions);
+    if (opts.isEnabled !== false) {
+      const cap = (["butt", "round", "square"] as const)[
+          num(opts.lineCapStyle)
+        ],
+        join = (["miter", "round", "bevel"] as const)[num(opts.lineJoinStyle)];
+      if (cap) appearance.cap = cap;
+      if (join) appearance.join = join;
+      const dash = arr(opts.dashPattern)
+        .slice(0, 16)
+        .map((v) => clamp(num(v), 0, 10000));
+      if (dash.length) appearance.dash = dash;
+    }
+    const shadows = arr(style.shadows)
+        .map(rec)
+        .filter((v) => v.isEnabled !== false),
+      shadow = shadows.at(-1);
+    if (shadow) {
+      appearance.shadow = {
+        x: clamp(num(shadow.offsetX), -10000, 10000),
+        y: clamp(num(shadow.offsetY), -10000, 10000),
+        blur: clamp(num(shadow.blurRadius), 0, 500),
+        color: rgb(shadow.color),
+        opacity: clamp(
+          num(rec(shadow.color).alpha, 1) *
+            num(rec(shadow.contextSettings).opacity, 1),
+          0,
+          1,
+        ),
+      };
+      if (shadows.length > 1 || num(shadow.spread) !== 0)
+        note("partial", name, "Only one outer shadow; spread is not retained.");
+    }
+    const blur = rec(style.blur);
+    if (blur.isEnabled === true) {
+      if (num(blur.type) === 0)
+        appearance.blur = clamp(num(blur.radius), 0, 500);
+      else note("partial", name, "Non-Gaussian blur not converted.");
+    }
+    if (
+      arr(style.innerShadows).some((v) => rec(v).isEnabled !== false) ||
+      rec(style.colorControls).isEnabled === true
+    )
+      note("partial", name, "Inner shadow or color controls not converted.");
+    s.appearance = appearance;
+    s.evenOdd = num(style.windingRule) === 1 || s.evenOdd;
   }
   function walk(
     value: unknown,
@@ -215,52 +402,192 @@ export function importSketch(
     groups: { id: string; name: string }[],
     depth: number,
     parentOpacity = 1,
+    chain: string[] = [],
+    overrides: Map<string, unknown> = new Map(),
   ) {
     if (depth > 16) throw Error("Sketch nesting exceeds limit");
     if (++objects > 10000) throw Error("Sketch layer count exceeds limit");
-    const layer = rec(value),
+    const layer = resolve(rec(value)),
       name = str(layer.name, "Layer"),
       cls = str(layer._class),
       f = frame(layer),
       rotation = -num(layer.rotation),
-      here = compose(parent, f, rotation);
+      here = compose(
+        parent,
+        f,
+        rotation,
+        layer.isFlippedHorizontal === true,
+        layer.isFlippedVertical === true,
+      ),
+      effectiveW = f.w * (here.scale ?? 1),
+      effectiveH = f.h * (here.scale ?? 1);
     const opacity = clamp(
       num(rec(rec(layer.style).contextSettings).opacity, 1) * parentOpacity,
       0,
       1,
     );
-    if (
-      layer.hasClippingMask ||
-      layer.isFlippedHorizontal ||
-      layer.isFlippedVertical
-    )
-      note("partial", name, "Clipping or flip metadata is not converted.");
-    if (cls === "group" || cls === "shapeGroup") {
-      if (
-        cls === "shapeGroup" &&
-        arr(layer.layers).some((v) => num(rec(v).booleanOperation, -1) !== -1)
-      )
+    if (layer.hasClippingMask)
+      note("partial", name, "Clipping mask not converted.");
+    if (layer.sharedStyleID && !styles.has(str(layer.sharedStyleID)))
+      note(
+        "partial",
+        name,
+        "Referenced shared style unavailable; local style used.",
+      );
+    const lid = str(layer.do_objectID),
+      visible =
+        layer.isVisible !== false &&
+        overrides.get(lid + "_isVisible") !== false;
+    if (cls === "symbolInstance") {
+      const symbolId = str(layer.symbolID),
+        master = symbols.get(symbolId);
+      if (!master || chain.includes(symbolId) || chain.length >= 8) {
+        note("unsupported", name, "Unresolved or cyclic symbol instance");
+        return;
+      }
+      const m = frame(master),
+        scaleX = f.w / m.w,
+        scaleY = f.h / m.h,
+        scale = Math.min(scaleX, scaleY);
+      if (Math.abs(scaleX - scaleY) > 0.001)
         note(
           "partial",
           name,
-          "Sketch shape-group Boolean operations are not evaluated.",
+          "Nonuniform symbol scale fitted uniformly; responsive constraints not converted.",
         );
+      const group = { id: uid(), name: name.slice(0, 200) },
+        local = new Map(overrides);
+      for (const ov of arr(layer.overrideValues).map(rec)) {
+        const key = str(ov.overrideName),
+          match = /^([^/]+)_(stringValue|isVisible)$/.exec(key);
+        if (match) local.set(key, ov.value);
+        else
+          note(
+            "partial",
+            name,
+            "Unsupported symbol override: " + key.slice(0, 100),
+          );
+      }
+      const centerOffset = transformPoint(
+        here,
+        (f.w - m.w * scale) / 2,
+        (f.h - m.h * scale) / 2,
+      );
+      const t = { ...here, ...centerOffset, scale: (here.scale ?? 1) * scale };
+      const start = board.objects.length;
+      for (const child of arr(master.layers))
+        walk(
+          child,
+          board,
+          t,
+          [...groups, group],
+          depth + 1,
+          opacity,
+          [...chain, symbolId],
+          local,
+        );
+      for (const s of board.objects.slice(start)) {
+        if (!visible) s.hidden = true;
+        if (layer.isLocked === true) s.locked = true;
+      }
+      note(
+        "partial",
+        name,
+        "Symbol expanded into editable layers; live symbol linkage is not retained.",
+      );
+      return;
+    }
+    if (cls === "group" || cls === "shapeGroup" || cls === "symbolMaster") {
+      const group = { id: uid(), name: name.slice(0, 200) },
+        start = board.objects.length,
+        before = report.imported;
+      const children = arr(layer.layers);
+      for (const child of children)
+        walk(
+          child,
+          board,
+          here,
+          [...groups, group],
+          depth + 1,
+          cls === "shapeGroup" ? parentOpacity : opacity,
+          chain,
+          overrides,
+        );
+      const leaves = board.objects.slice(start);
+      if (
+        cls === "shapeGroup" &&
+        leaves.length === children.length &&
+        leaves.length &&
+        leaves.every((s) => !s.hidden) &&
+        children.every(
+          (v) =>
+            !["group", "symbolInstance", "shapeGroup"].includes(
+              str(rec(v)._class),
+            ),
+        )
+      ) {
+        try {
+          let result = leaves[0],
+            ops = children.map((v) => num(rec(v).booleanOperation, -1));
+          if (leaves.length > 1) {
+            for (let i = 1; i < leaves.length; i++) {
+              const mode =
+                ops[i] === 1
+                  ? "subtract"
+                  : ops[i] === 2
+                    ? "intersect"
+                    : ops[i] === 3
+                      ? "exclude"
+                      : "union";
+              const next = booleanShapes([result, leaves[i]], mode);
+              if (!next) throw Error("Empty/redundant Boolean result");
+              result = next;
+            }
+          }
+          result = {
+            ...result,
+            name,
+            groupPath: groups,
+            hidden: !visible,
+            locked: layer.isLocked === true || result.locked,
+          };
+          if (Object.keys(rec(layer.style)).length) {
+            result.fill = paint(layer, name);
+            styleShape(result, layer, name, parentOpacity);
+          }
+          board.objects.splice(start, leaves.length, result);
+          report.imported = before + 1;
+          if (leaves.length > 1)
+            note(
+              "partial",
+              name,
+              "Boolean group evaluated as editable compound polygon; Bézier topology approximated.",
+            );
+          return;
+        } catch {
+          note(
+            "partial",
+            name,
+            "Boolean group could not be evaluated; component layers retained.",
+          );
+        }
+      }
       if (opacity !== 1)
         note(
           "partial",
           name,
           "Group opacity applied per leaf; overlaps may differ.",
         );
-      const group = { id: uid(), name: name.slice(0, 200) };
-      for (const child of arr(layer.layers))
-        walk(child, board, here, [...groups, group], depth + 1, opacity);
-      // Group visibility and lock are reflected in leaves.
-      if (layer.isVisible === false || layer.isLocked === true)
-        for (const s of board.objects)
-          if (s.groupPath?.some((g) => g.id === group.id)) {
-            if (layer.isVisible === false) s.hidden = true;
-            if (layer.isLocked === true) s.locked = true;
-          }
+      if (cls === "symbolMaster")
+        note(
+          "partial",
+          name,
+          "Symbol master retained as editable group; component linkage not retained.",
+        );
+      for (const s of leaves) {
+        if (!visible) s.hidden = true;
+        if (layer.isLocked === true) s.locked = true;
+      }
       return;
     }
     let s: Shape;
@@ -280,39 +607,53 @@ export function importSketch(
             : cls === "star"
               ? "star"
               : "polygon",
-        center.x - f.w / 2,
-        center.y - f.h / 2,
-        f.w,
-        f.h,
+        center.x - effectiveW / 2,
+        center.y - effectiveH / 2,
+        effectiveW,
+        effectiveH,
       );
       if (cls === "rectangle")
-        s.radius = clamp(num(layer.fixedRadius), 0, Math.min(f.w, f.h) / 2);
-      if (cls === "triangle" || cls === "polygon" || cls === "star")
-        note(
-          "partial",
-          name,
-          "Parametric shape converted to native default polygon/star geometry.",
+        s.radius = clamp(
+          num(layer.fixedRadius) * (here.scale ?? 1),
+          0,
+          Math.min(effectiveW, effectiveH) / 2,
         );
+      if ((cls !== "rectangle" && cls !== "oval") || layer.edited === true) {
+        try {
+          const pts = curvePoints(layer, effectiveW, effectiveH);
+          if (pts.length >= 2) {
+            s.kind = "path";
+            s.points = pts;
+            s.closed = layer.isClosed !== false;
+            s.radius = 0;
+          } else if (cls === "triangle") {
+            s.kind = "path";
+            s.points = polygonPoints(effectiveW, effectiveH, 3);
+            s.closed = true;
+          } else
+            note(
+              "partial",
+              name,
+              "Missing shape points; native primitive approximation.",
+            );
+        } catch {
+          note(
+            "partial",
+            name,
+            "Invalid custom shape points; native primitive used.",
+          );
+        }
+      }
     } else if (cls === "shapePath") {
-      s = shape("path", center.x - f.w / 2, center.y - f.h / 2, f.w, f.h);
+      s = shape(
+        "path",
+        center.x - effectiveW / 2,
+        center.y - effectiveH / 2,
+        effectiveW,
+        effectiveH,
+      );
       try {
-        s.points = arr(layer.points)
-          .slice(0, 20000)
-          .map((v) => {
-            const p = rec(v),
-              q = parsePoint(p.point, f.w, f.h);
-            if (p.hasCurveFrom) {
-              const a = parsePoint(p.curveFrom, f.w, f.h);
-              q.inX = a.x - q.x;
-              q.inY = a.y - q.y;
-            }
-            if (p.hasCurveTo) {
-              const a = parsePoint(p.curveTo, f.w, f.h);
-              q.outX = a.x - q.x;
-              q.outY = a.y - q.y;
-            }
-            return q;
-          });
+        s.points = curvePoints(layer, effectiveW, effectiveH);
         s.closed = layer.isClosed === true;
         if (s.points.length < 2) throw Error("Missing path points");
       } catch (e) {
@@ -320,20 +661,74 @@ export function importSketch(
         return;
       }
     } else if (cls === "text") {
-      s = shape("text", center.x - f.w / 2, center.y - f.h / 2, f.w, f.h);
-      const a = rec(layer.attributedString);
-      s.text = str(a.string, "");
-      const first = rec(arr(a.attributes)[0]);
-      const attrs = rec(first.attributes),
-        font = rec(rec(attrs.MSAttributedStringFontAttribute).attributes);
-      s.fontSize = clamp(num(font.size, 16), 1, 1000);
+      s = shape(
+        "text",
+        center.x - effectiveW / 2,
+        center.y - effectiveH / 2,
+        effectiveW,
+        effectiveH,
+      );
+      const a = rec(layer.attributedString),
+        first = rec(arr(a.attributes)[0]),
+        textStyle = rec(rec(layer.style).textStyle),
+        attrs = {
+          ...rec(textStyle.encodedAttributes),
+          ...rec(first.attributes),
+        },
+        font = rec(rec(attrs.MSAttributedStringFontAttribute).attributes),
+        paragraph = rec(attrs.paragraphStyle);
+      s.text = str(overrides.get(lid + "_stringValue"), str(a.string, ""));
+      s.fontSize = clamp(num(font.size, 16) * (here.scale ?? 1), 1, 1000);
       s.fill = solid(rgb(attrs.MSAttributedStringColorAttribute));
-      if (arr(a.attributes).length > 1 || font.name)
-        note(
-          "partial",
-          name,
-          "Text runs/font imported as plain editable text with first font size; typographic fidelity limited.",
-        );
+      const post = str(font.name, "sans-serif"),
+        family =
+          (post.startsWith("Helvetica")
+            ? "Helvetica"
+            : post.replace(
+                /[-_](Bold|Italic|Oblique|Regular|Medium|Light).*$/i,
+                "",
+              )
+          )
+            .replace(/[^-\p{L}\p{N} ., _]/gu, "")
+            .slice(0, 200) || "sans-serif";
+      s.typography = {
+        ...defaultTypography,
+        family,
+        weight: /bold/i.test(post)
+          ? 700
+          : /medium/i.test(post)
+            ? 500
+            : /light/i.test(post)
+              ? 300
+              : 400,
+        italic: /italic|oblique/i.test(post),
+        align:
+          num(paragraph.alignment) === 2
+            ? "center"
+            : num(paragraph.alignment) === 1
+              ? "right"
+              : "left",
+        lineHeight: clamp(
+          num(
+            paragraph.maximumLineHeight ?? paragraph.minimumLineHeight,
+            s.fontSize * 1.2,
+          ) / s.fontSize,
+          0.5,
+          5,
+        ),
+        letterSpacing: clamp(num(attrs.kerning) * (here.scale ?? 1), -100, 100),
+        underline: num(attrs.underlineStyle) !== 0,
+        strike: num(attrs.strikethroughStyle) !== 0,
+      };
+      s.appearance = {
+        fillOpacity: clamp(
+          num(rec(attrs.MSAttributedStringColorAttribute).alpha, 1),
+          0,
+          1,
+        ),
+      };
+      if (arr(a.attributes).length > 1)
+        note("partial", name, "Multiple text runs flattened to first style.");
     } else if (cls === "bitmap") {
       const ref = str(rec(layer.image)._ref),
         file = files[ref] ?? files["images/" + ref];
@@ -346,7 +741,13 @@ export function importSketch(
         if (embedded > 10_000_000)
           throw Error("Document image budget exceeded");
         s = {
-          ...shape("image", center.x - f.w / 2, center.y - f.h / 2, f.w, f.h),
+          ...shape(
+            "image",
+            center.x - effectiveW / 2,
+            center.y - effectiveH / 2,
+            effectiveW,
+            effectiveH,
+          ),
           imageData: bytesDataUrl(file),
           fill: solid("none"),
         };
@@ -360,32 +761,12 @@ export function importSketch(
     }
     s.name = name;
     s.rotation = here.angle;
-    s.hidden = layer.isVisible === false;
+    s.hidden = !visible;
     s.locked = layer.isLocked === true;
-    s.opacity = opacity;
     s.groupPath = groups;
-    const style = rec(layer.style);
+    s.appearance = { ...s.appearance, flipY: here.flip === -1 };
     if (cls !== "text" && cls !== "bitmap") s.fill = paint(layer, name);
-    const border = arr(style.borders)
-      .map(rec)
-      .filter((b) => b.isEnabled !== false);
-    if (border.length) {
-      s.stroke = rgb(border[border.length - 1].color);
-      s.strokeWidth = clamp(
-        num(border[border.length - 1].thickness, 1),
-        0,
-        1000,
-      );
-      if (border.length > 1 || num(border[border.length - 1].fillType) !== 0)
-        note("partial", name, "Only the topmost solid border was retained.");
-    }
-    if (
-      [...arr(style.shadows), ...arr(style.innerShadows)].some(
-        (v) => rec(v).isEnabled !== false,
-      ) ||
-      rec(style.blur).isEnabled === true
-    )
-      note("partial", name, "Shadow/blur effects not converted.");
+    styleShape(s, layer, name, parentOpacity);
     board.objects.push(s);
     report.imported++;
   }
@@ -402,6 +783,8 @@ export function importSketch(
     if (!/^pages\/[^/]+\.json$/.test(pageName))
       throw Error("Invalid Sketch page reference");
     const page = json(pageName),
+      pageId = str(page.do_objectID, pageName).slice(0, 200),
+      pageLabel = str(page.name, "Page").slice(0, 200),
       layers = arr(page.layers).map(rec),
       rootLayers = layers.filter((l) => l._class !== "artboard");
     for (const layer of layers.filter((l) => l._class === "artboard")) {
@@ -411,6 +794,18 @@ export function importSketch(
         board: Board = {
           id: uid(),
           name: str(layer.name, "Artboard"),
+          pageId,
+          pageName: pageLabel,
+          ...(layer.hasBackgroundColor === true
+            ? {
+                background: rgb(layer.backgroundColor),
+                backgroundOpacity: clamp(
+                  num(rec(layer.backgroundColor).alpha, 1),
+                  0,
+                  1,
+                ),
+              }
+            : {}),
           width: f.w,
           height: f.h,
           objects: [],
@@ -419,12 +814,16 @@ export function importSketch(
       doc.boards.push(board);
     }
     if (rootLayers.length || !layers.length) {
+      if (doc.boards.length >= 100)
+        throw Error("Sketch artboard count exceeds limit");
       const bounds = rootLayers.map(frame),
         left = Math.min(0, ...bounds.map((f) => f.x)),
         top = Math.min(0, ...bounds.map((f) => f.y));
       const board: Board = {
         id: uid(),
         name: str(page.name, "Page"),
+        pageId,
+        pageName: pageLabel,
         width: clamp(
           Math.max(960, ...bounds.map((f) => f.x + f.w - left)),
           1,

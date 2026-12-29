@@ -1,5 +1,7 @@
 # SVG Studio
 
+<img src="frontend/public/logo.webp" alt="SVG Studio logo" width="112">
+
 **Open-source vector design, illustration, motion and creative automation studio.**
 
 SVG Studio brings editable vector artwork, procedural brushes, color exploration, keyframe motion, design-file import, AI-assisted edits and extensible workflows into one cross-platform application. It is maintained in the [KBRDevUz/svg-studio](https://github.com/KBRDevUz/svg-studio) repository and uses a shared TypeScript/React workspace with a Rust core and Tauri 2 desktop shell.
@@ -17,20 +19,26 @@ Illustrators, graphic and icon designers, UI designers, motion designers, develo
 | Workspace | Implemented capabilities |
 | --- | --- |
 | Vector design | Rectangles, rounded rectangles, ellipses, circles, lines, polygons, stars, triangles, spirals, arcs, rings, text, pencil and cubic Bézier pen. Node/handle editing, convert primitives to nodes, insert, remove, corner, smooth, reverse, split, join and simplify supported paths. |
-| Geometry | Union, subtraction, intersection, XOR, polygonal compound paths, rotated bounds, alignment and distribution. Shape region holes use even-odd filling. |
-| Document | Multiple artboards, editable object stacks, nested group paths, search, visibility, locks, reorder, duplicate, undo/redo, local recovery and portable versioned project files. |
-| Appearance | Solid fills, strokes, opacity, linear/radial gradients with editable stops, rounded corners and basic font properties. |
+| Geometry | Adaptive Bézier subdivision, SVG path normalization (including elliptical arcs), native Rust flattening and metrics, union/subtraction/intersection/XOR, compound paths, rotated/flipped geometry and alignment/distribution. Curved booleans remain polygonal approximations. |
+| Document | Multiple named pages and artboards, editable object stacks, nested group paths, search, visibility, locks, reorder, duplicate, undo/redo, local recovery and portable versioned project files. |
+| Appearance | Solid fills, independent fill/stroke opacity, gradients with editable alpha and geometry, caps/joins/dashes, shadows, blur, blend modes, flipping, font family/weight/italic/alignment/spacing and decorations. |
 | Brush Studio | 48 procedural vector presets; size, opacity, spacing, aspect, rotation, scatter, jitter, density, taper, pressure, smoothing and grain controls; pressure/tilt capture where hardware exposes them; custom preset save/import/export and stroke regeneration. |
 | Color Studio | HEX, RGB, HSL, HSV, HWB, Lab, LCH, OKLab, OKLCH and approximate CMYK conversion; color harmony, shades/tints, mixing, contrast, saved palettes, color sampling, fill and batch replacement; embedded-raster palette extraction. |
 | Animation | Timeline playback, preview, duration/FPS, stepping, zoom, per-layer numeric keyframes, custom cubic easing and preset easing, duplicate/delete and keyframe value editing; animated SVG for supported properties and PNG frame ZIP. |
-| Import | Strict supported SVG subset, embedded PNG/JPEG/WebP/GIF images, native project files, and partial local Sketch ZIP/JSON conversion with compatibility report. |
-| Export | SVG, PNG, native project, animated SVG (supported transform and opacity animation), PNG frame sequence, brush preset and Sketch import report. |
+| Import | Strict supported SVG subset, embedded PNG/JPEG/WebP/GIF images, native project files, and local Sketch ZIP/JSON conversion with compatibility report, shared styles, supported symbol expansion, text, gradients, effects and compound geometry. |
+| Export | SVG, PNG, native project, animated SVG (supported transform and opacity animation), PNG frame sequence, brush presets and editable Sketch ZIP export with compatibility report. The Sketch writer is schema-tested against pinned v146; native Sketch runtime fidelity is not yet verified. |
 | AI Studio | 15 provider presets across 5 API protocols, model discovery, configurable endpoint/model, streaming/stop, 34 prompt templates, structured edit proposals with explicit review, rejection and undo. |
 | MCP | Streamable HTTP client, initialization, tool/resource/prompt discovery, calls and audit; Rust stdio snapshot server with read-only discovery and structured proposals. |
 | Plugin Studio | Local .svgplugin ZIP installation, manifest/API checks, session enablement, bounded isolated WASM worker, explicit approval, JSON proposals and uninstall. |
-| Workspace | Dark/light UI, pan, zoom, grid, snapping, measurement, collapsible panels and original editable example. Shared desktop and web interface; offline PWA shell. |
+| Workspace | Graphite/crimson and light themes, Design/Motion/Paint layouts, project hub, local recent snapshots, command palette, local assets/style tokens, configurable panels, pan/zoom/grid/snapping, SVG and Canvas2D viewports. Canvas2D supports spatial culling and hit testing; SVG remains the default. Shared desktop/web UI, offline PWA shell and supplied app logo. |
 
 See [compatibility and known limitations](docs/compatibility.md) before relying on an interoperability or export workflow.
+
+## Sketch and graphics workflow
+
+Open a local .sketch file through File/Open or drag-and-drop. Review the compatibility report, select an artboard and edit supported objects. Use **Export → Export Sketch** to generate a new ZIP document with editable pages, artboards, layers, paths, text and embedded images. The export report lists approximations or unsupported properties; click **Download .sketch**. Symbols and shared styles are resolved into editable artwork on import rather than maintained as live Sketch references. Always retain your original file.
+
+Use the renderer switch or Workspace settings to switch between SVG and Canvas2D. The Canvas2D layer draws the document while the SVG overlay preserves editor interactions. Use Object → Flatten curves (0.25 px) for adaptive curve flattening (native Rust in desktop, TypeScript in browser). Design, Motion and Paint layouts expose different editing panels; Paint remains procedural vector painting, not a physical raster brush engine. Ctrl/Cmd+K opens command search, and the project hub holds templates and local recent snapshots. The Asset Library stores reusable local layer copies and style tokens; these are not live linked components.
 
 ## Quick start
 
@@ -88,6 +96,9 @@ Desktop bundles normally appear in `target/release/bundle/` for the host platfor
 | J / I / F / H | Brush / eyedropper / fill / pan |
 | Enter / Shift+Enter | Finish pen path / close path |
 | Ctrl or Cmd + S | Save |
+| Ctrl or Cmd + K | Command palette |
+| Space (hold) | Temporary pan |
+| Ctrl or Cmd + C / V | Copy / paste selected artwork |
 | Ctrl or Cmd + Z | Undo |
 | Ctrl or Cmd + Shift + Z | Redo |
 | Ctrl or Cmd + G / Shift+G | Group / ungroup |
@@ -106,6 +117,7 @@ apps/desktop/src-tauri/    Tauri application and permissions
 frontend/src/              React editor, interaction and feature modules
 frontend/public/           PWA assets and service worker
 crates/document-model/     Native canonical schema and validation
+crates/geometry/           Adaptive curve flattening and cubic metrics
 crates/mcp-core/           Rust stdio MCP snapshot server
 plugins/example-rectangle/ Example WASM plugin source and manifest
 tests/                     Playwright browser workflows
@@ -120,7 +132,7 @@ npm run check
 npm test
 npx playwright install chromium
 npm run test:e2e
-cargo test --locked -p svgstudio-document-model -p svgstudio-mcp
+cargo test --locked -p svgstudio-document-model -p svgstudio-mcp -p svgstudio-geometry
 ```
 
 Development checks are distinct from release/package builds. Add regression tests for model changes, geometry, import validation, undo/redo, export and security. Do not commit credentials, generated bundles or private user projects. See the [contribution guide](CONTRIBUTING.md).

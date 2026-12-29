@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { gradientGeometry } from "./renderStyle";
 import { ChevronDown, Plus, Minus, Diamond } from "lucide-react";
 import {
   Shape,
@@ -10,6 +11,9 @@ import {
   Track,
   animatedProperties,
   clamp,
+  blendModes,
+  defaultTypography,
+  Appearance,
 } from "./model";
 function Field({
   label,
@@ -50,14 +54,20 @@ function Field({
 function Section({
   title,
   children,
+  initialOpen = true,
 }: {
   title: string;
   children: React.ReactNode;
+  initialOpen?: boolean;
 }) {
-  const [open, set] = useState(true);
+  const [open, set] = useState(initialOpen);
   return (
     <section className="inspector-section">
-      <button className="section-title" onClick={() => set(!open)}>
+      <button
+        className="section-title"
+        aria-expanded={open}
+        onClick={() => set(!open)}
+      >
         <span>{title}</span>
         <ChevronDown size={13} className={open ? "" : "closed"} />
       </button>
@@ -154,6 +164,38 @@ export function Inspector({
               onChange={(height) => patchBoard({ height })}
             />
           </div>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={!!board.background}
+              onChange={(e) =>
+                patchBoard({
+                  background: e.target.checked ? "#ffffff" : undefined,
+                })
+              }
+            />{" "}
+            Export artboard background
+          </label>
+          {board.background && (
+            <>
+              <Color
+                value={board.background}
+                label="Artboard background"
+                onChange={(background) =>
+                  patchBoard({
+                    background: background === "none" ? undefined : background,
+                  })
+                }
+              />
+              <Field
+                label="Background %"
+                value={(board.backgroundOpacity ?? 1) * 100}
+                min={0}
+                max={100}
+                onChange={(v) => patchBoard({ backgroundOpacity: v / 100 })}
+              />
+            </>
+          )}
         </Section>
         <div className="empty-info">
           Select an object to edit its geometry, appearance and animation.
@@ -161,7 +203,13 @@ export function Inspector({
       </aside>
     );
   const set = (p: Partial<Shape>) => patch({ ...s, ...p });
-  const f = s.fill;
+  const f = s.fill,
+    a = s.appearance ?? {},
+    t = s.typography ?? defaultTypography;
+  const appearance = (v: Partial<Appearance>) =>
+    set({ appearance: { ...a, ...v } });
+  const textStyle = (v: Partial<typeof t>) =>
+    set({ typography: { ...t, ...v } });
   function paintKind(kind: string) {
     set({
       fill:
@@ -183,7 +231,10 @@ export function Inspector({
             },
     });
   }
-  function stop(i: number, p: Partial<{ offset: number; color: string }>) {
+  function stop(
+    i: number,
+    p: Partial<{ offset: number; color: string; opacity: number }>,
+  ) {
     if (f.kind === "solid") return;
     set({
       fill: {
@@ -248,6 +299,20 @@ export function Inspector({
               onChange={(radius) => set({ radius })}
             />
           )}
+          <div className="studio-buttons">
+            <button
+              className={"sub-button " + (a.flipX ? "active" : "")}
+              onClick={() => appearance({ flipX: !a.flipX })}
+            >
+              Flip H
+            </button>
+            <button
+              className={"sub-button " + (a.flipY ? "active" : "")}
+              onClick={() => appearance({ flipY: !a.flipY })}
+            >
+              Flip V
+            </button>
+          </div>
         </Section>
         <Section title="Fill">
           <select
@@ -294,6 +359,13 @@ export function Inspector({
                     max={100}
                     onChange={(v) => stop(i, { offset: v / 100 })}
                   />
+                  <Field
+                    label="Alpha"
+                    value={(t.opacity ?? 1) * 100}
+                    min={0}
+                    max={100}
+                    onChange={(v) => stop(i, { opacity: v / 100 })}
+                  />
                   <button
                     title="Delete gradient stop"
                     disabled={f.stops.length <= 2}
@@ -328,11 +400,49 @@ export function Inspector({
                 <Field
                   label="Angle"
                   value={f.angle}
-                  onChange={(angle) => set({ fill: { ...f, angle } })}
+                  onChange={(angle) =>
+                    set({ fill: { ...f, angle, geometry: undefined } })
+                  }
                 />
               )}
+              <details className="gradient-details">
+                <summary>Gradient coordinates</summary>
+                <div className="field-grid">
+                  {(["from", "to"] as const).flatMap((k) =>
+                    ([0, 1] as const).map((i) => (
+                      <Field
+                        key={k + i}
+                        label={k + " " + (i ? "Y" : "X")}
+                        min={-200}
+                        max={200}
+                        step={1}
+                        value={gradientGeometry(f)[k][i] * 100}
+                        onChange={(n) => {
+                          const g = gradientGeometry(f);
+                          const v = [...g[k]] as [number, number];
+                          v[i] = n / 100;
+                          set({ fill: { ...f, geometry: { ...g, [k]: v } } });
+                        }}
+                      />
+                    )),
+                  )}
+                </div>
+                <button
+                  className="sub-button"
+                  onClick={() => set({ fill: { ...f, geometry: undefined } })}
+                >
+                  Reset coordinates
+                </button>
+              </details>
             </>
           )}
+          <Field
+            label="Fill opacity %"
+            value={(a.fillOpacity ?? 1) * 100}
+            min={0}
+            max={100}
+            onChange={(v) => appearance({ fillOpacity: v / 100 })}
+          />
         </Section>
         <Section title="Stroke">
           <Color
@@ -348,6 +458,155 @@ export function Inspector({
             step={0.5}
             onChange={(strokeWidth) => set({ strokeWidth })}
           />
+          <Field
+            label="Stroke opacity %"
+            value={(a.strokeOpacity ?? 1) * 100}
+            min={0}
+            max={100}
+            onChange={(v) => appearance({ strokeOpacity: v / 100 })}
+          />
+          <div className="field-grid">
+            <label className="field-label">
+              Cap
+              <select
+                aria-label="Line cap"
+                value={a.cap ?? "butt"}
+                onChange={(e) =>
+                  appearance({ cap: e.target.value as Appearance["cap"] })
+                }
+              >
+                <option>butt</option>
+                <option>round</option>
+                <option>square</option>
+              </select>
+            </label>
+            <label className="field-label">
+              Join
+              <select
+                aria-label="Line join"
+                value={a.join ?? "miter"}
+                onChange={(e) =>
+                  appearance({ join: e.target.value as Appearance["join"] })
+                }
+              >
+                <option>miter</option>
+                <option>round</option>
+                <option>bevel</option>
+              </select>
+            </label>
+          </div>
+          <label className="field-label">
+            Dash pattern
+            <select
+              aria-label="Stroke dash"
+              value={JSON.stringify(a.dash ?? [])}
+              onChange={(e) => appearance({ dash: JSON.parse(e.target.value) })}
+            >
+              <option value="[]">Solid</option>
+              <option value="[6,4]">Dash</option>
+              <option value="[1,4]">Dot</option>
+              <option value="[8,3,1,3]">Dash-dot</option>
+              {a.dash?.length &&
+                !["[6,4]", "[1,4]", "[8,3,1,3]"].includes(
+                  JSON.stringify(a.dash),
+                ) && (
+                  <option value={JSON.stringify(a.dash)}>
+                    Imported pattern
+                  </option>
+                )}
+            </select>
+          </label>
+        </Section>
+        <Section
+          title="Effects & compositing"
+          initialOpen={!!a.shadow || !!a.blur}
+        >
+          <label className="field-label">
+            Blend mode
+            <select
+              aria-label="Blend mode"
+              value={a.blend ?? "normal"}
+              onChange={(e) =>
+                appearance({ blend: e.target.value as Appearance["blend"] })
+              }
+            >
+              {blendModes.map((mode) => (
+                <option key={mode}>{mode}</option>
+              ))}
+            </select>
+          </label>
+          <Field
+            label="Gaussian blur"
+            min={0}
+            max={500}
+            step={0.5}
+            value={a.blur ?? 0}
+            onChange={(blur) => appearance({ blur })}
+          />
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={!!a.shadow}
+              onChange={(e) =>
+                appearance({
+                  shadow: e.target.checked
+                    ? { x: 0, y: 4, blur: 12, color: "#000000", opacity: 0.3 }
+                    : undefined,
+                })
+              }
+            />{" "}
+            Drop shadow
+          </label>
+          {a.shadow && (
+            <>
+              <div className="field-grid">
+                <Field
+                  label="Shadow X"
+                  min={-10000}
+                  max={10000}
+                  value={a.shadow.x}
+                  onChange={(x) => appearance({ shadow: { ...a.shadow!, x } })}
+                />
+                <Field
+                  label="Shadow Y"
+                  min={-10000}
+                  max={10000}
+                  value={a.shadow.y}
+                  onChange={(y) => appearance({ shadow: { ...a.shadow!, y } })}
+                />
+                <Field
+                  label="Shadow blur"
+                  min={0}
+                  max={500}
+                  value={a.shadow.blur}
+                  onChange={(blur) =>
+                    appearance({ shadow: { ...a.shadow!, blur } })
+                  }
+                />
+                <Field
+                  label="Shadow alpha"
+                  min={0}
+                  max={100}
+                  value={a.shadow.opacity * 100}
+                  onChange={(v) =>
+                    appearance({ shadow: { ...a.shadow!, opacity: v / 100 } })
+                  }
+                />
+              </div>
+              <Color
+                label="Shadow color"
+                value={a.shadow.color}
+                onChange={(color) =>
+                  appearance({
+                    shadow: {
+                      ...a.shadow!,
+                      color: color === "none" ? "#000000" : color,
+                    },
+                  })
+                }
+              />
+            </>
+          )}
         </Section>
         {s.kind === "text" && (
           <Section title="Typography">
@@ -365,6 +624,96 @@ export function Inspector({
               max={1000}
               onChange={(fontSize) => set({ fontSize })}
             />
+            <label className="field-label">
+              Font family
+              <input
+                aria-label="Font family"
+                key={t.family}
+                defaultValue={t.family}
+                list="font-families"
+                onBlur={(e) => {
+                  const v = e.target.value.trim();
+                  if (v && v.length <= 200 && /^[-\p{L}\p{N} ., _]+$/u.test(v))
+                    textStyle({ family: v });
+                  else e.target.value = t.family;
+                }}
+              />
+              <datalist id="font-families">
+                {[
+                  "sans-serif",
+                  "serif",
+                  "monospace",
+                  "Arial",
+                  "Helvetica",
+                  "Inter",
+                  "Segoe UI",
+                  "Georgia",
+                  "Verdana",
+                  "Tahoma",
+                  "Courier New",
+                  "Times New Roman",
+                ].map((v) => (
+                  <option key={v} value={v} />
+                ))}
+              </datalist>
+            </label>
+            <label className="field-label">
+              Weight
+              <select
+                aria-label="Font weight"
+                value={t.weight}
+                onChange={(e) => textStyle({ weight: Number(e.target.value) })}
+              >
+                {[100, 200, 300, 400, 500, 600, 700, 800, 900].map((w) => (
+                  <option key={w} value={w}>
+                    {w}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="studio-buttons">
+              {(["left", "center", "right"] as const).map((align) => (
+                <button
+                  className={
+                    "sub-button " + (align === t.align ? "active" : "")
+                  }
+                  key={align}
+                  onClick={() => textStyle({ align })}
+                >
+                  {align}
+                </button>
+              ))}
+            </div>
+            <div className="field-grid">
+              <Field
+                label="Line height"
+                min={0.5}
+                max={5}
+                step={0.1}
+                value={t.lineHeight}
+                onChange={(lineHeight) => textStyle({ lineHeight })}
+              />
+              <Field
+                label="Tracking"
+                min={-100}
+                max={100}
+                step={0.1}
+                value={t.letterSpacing}
+                onChange={(letterSpacing) => textStyle({ letterSpacing })}
+              />
+            </div>
+            <div className="text-decoration-options">
+              {(["italic", "underline", "strike"] as const).map((k) => (
+                <label className="check-row" key={k}>
+                  <input
+                    type="checkbox"
+                    checked={t[k]}
+                    onChange={(e) => textStyle({ [k]: e.target.checked })}
+                  />
+                  {k}
+                </label>
+              ))}
+            </div>
           </Section>
         )}
         {s.kind === "path" && (
