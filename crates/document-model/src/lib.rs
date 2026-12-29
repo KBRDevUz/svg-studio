@@ -1005,6 +1005,7 @@ impl Document {
                                 "ease-out",
                                 "ease-in-out",
                                 "hold",
+                                "hold-start",
                                 "smooth",
                                 "custom",
                             ]
@@ -1012,7 +1013,7 @@ impl Document {
                         })
                         || k.bezier
                             .as_ref()
-                            .is_some_and(|v| v.iter().any(|n| !(0.0..=1.0).contains(n)))
+                            .is_some_and(|v| v.iter().enumerate().any(|(i,n)| if i % 2 == 0 { !(0.0..=1.0).contains(n) } else { !(-1.0..=2.0).contains(n) }))
                 })
             {
                 return Err("Invalid track".into());
@@ -1042,6 +1043,9 @@ pub fn ease_value(t: f64, easing: &str, custom: Option<[f64; 4]>) -> f64 {
     }
     if easing == "hold" {
         return 0.0;
+    }
+    if easing == "hold-start" {
+        return 1.0;
     }
     let [x1, y1, x2, y2] = match easing {
         "ease-in" => [0.42, 0.0, 1.0, 1.0],
@@ -1136,6 +1140,15 @@ mod tests {
         assert_eq!(interpolate(&keys, 0.999), Some(10.0));
         assert_eq!(interpolate(&keys, 1.0), Some(40.0));
         assert_eq!(interpolate(&keys, -1.0), Some(10.0));
+    }
+    #[test]
+    fn overshoot_and_reverse_step_are_valid_motion_curves() {
+        assert_eq!(ease_value(0.0, "hold-start", None), 0.0);
+        assert_eq!(ease_value(0.001, "hold-start", None), 1.0);
+        let curve = [0.1, 2.0, 0.4, 2.0];
+        assert!(ease_value(0.5, "custom", Some(curve)) > 1.0);
+        let reversed = [1.0 - curve[2], 1.0 - curve[3], 1.0 - curve[0], 1.0 - curve[1]];
+        assert!((ease_value(0.25, "custom", Some(reversed)) - (1.0 - ease_value(0.75, "custom", Some(curve)))).abs() < 1e-6);
     }
     #[test]
     fn reject_untrusted_color() {

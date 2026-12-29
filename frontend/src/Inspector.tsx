@@ -1,3 +1,4 @@
+import { outlineMetrics } from "./geometryMetrics";
 import { FontLibrary } from "./FontLibraryPanel";
 import { StudioSelect, StudioColor } from "./StudioControls";
 import { useState } from "react";
@@ -121,6 +122,52 @@ function Color({
       <button title={"Remove " + label} onClick={() => onChange("none")}>
         <Minus size={13} />
       </button>
+    </div>
+  );
+}
+function GeometryMeasurements({ s }: { s: Shape }) {
+  const m = outlineMetrics(s),
+    b = m.bounds,
+    fmt = (n: number) =>
+      Number(n.toFixed(3)).toLocaleString("en-US", {
+        maximumFractionDigits: 3,
+      });
+  return (
+    <div className="geometry-measurements">
+      <div>
+        <span>World bounds W × H</span>
+        <b>
+          {fmt(b.right - b.left)} × {fmt(b.bottom - b.top)} px
+        </b>
+      </div>
+      <div>
+        <span>Bounds origin</span>
+        <b>
+          {fmt(b.left)}, {fmt(b.top)} px
+        </b>
+      </div>
+      {m.length !== undefined && (
+        <div>
+          <span>Outline length</span>
+          <b>
+            {m.approximate ? "≈ " : ""}
+            {fmt(m.length)} px
+          </b>
+        </div>
+      )}
+      {m.area !== undefined && (
+        <div>
+          <span>Outline area</span>
+          <b>
+            {m.approximate ? "≈ " : ""}
+            {fmt(m.area)} px²
+          </b>
+        </div>
+      )}
+      <p>
+        Geometry only; stroke, masks and effects excluded. Compound path area
+        uses signed outlines, not a rendered pixel union.
+      </p>
     </div>
   );
 }
@@ -836,6 +883,9 @@ export function Inspector({
             )}
           </Section>
         )}
+        <Section title="Geometry measurements" initialOpen={false}>
+          <GeometryMeasurements s={s} />
+        </Section>
         <Section title="Animation keyframes">
           {animatedProperties
             .filter(

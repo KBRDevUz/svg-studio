@@ -831,7 +831,9 @@ export function parseDocument(raw: string): Document {
             (!Array.isArray(k.bezier) ||
               k.bezier.length !== 4 ||
               !k.bezier.every(num) ||
-              k.bezier.some((v) => v < 0 || v > 1))),
+              k.bezier.some((v, i) =>
+                i % 2 ? v < -1 || v > 2 : v < 0 || v > 1,
+              ))),
       )
     )
       throw Error("Invalid animation track");
@@ -1014,7 +1016,9 @@ export function interpolated(s: Shape, tracks: Track[], time: number): Shape {
   const values: Partial<Shape> = {};
   let changed = false;
   for (const [property, keys] of properties) {
-    const value = sampleKeys(keys, time);
+    const sampled = sampleKeys(keys, time);
+    const value =
+      sampled === undefined ? undefined : clampAnimatedValue(property, sampled);
     if (value === undefined || value === s[property]) continue;
     values[property] = value;
     changed = true;
@@ -1087,7 +1091,10 @@ export function updateKey(
   originalTime: number,
   key: Keyframe,
 ): Document {
-  const time = snapTime(key.time, d.fps, d.duration);
+  const time =
+    key.time === originalTime && key.time >= 0 && key.time <= d.duration
+      ? key.time
+      : snapTime(key.time, d.fps, d.duration);
   const value = clampAnimatedValue(property, key.value);
   if (value === undefined || !Number.isFinite(key.time)) return d;
   return {

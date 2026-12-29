@@ -1,3 +1,4 @@
+import { cloneAnimationTracks, trackSpan } from "./timelineOps";
 import { WindowChrome } from "./WindowChrome";
 import { studioConfirm, studioPrompt } from "./studioDialogs";
 import { studioDialogOpen } from "./studioDialogs";
@@ -125,7 +126,7 @@ import { ColorStudio } from "./ColorStudio";
 import { importSketch, type CompatibilityReport } from "./sketch";
 import { SketchReport } from "./SketchReport";
 import { imageObject } from "./images";
-import { animatedSvg, exportPngSequence } from "./animationExport";
+import { animatedSvg, exportPngSequence, exportGif } from "./animationExport";
 import { AIStudio, type AISession } from "./AIStudio";
 import { McpStudio } from "./McpStudio";
 import { PluginStudio } from "./PluginStudio";
@@ -260,7 +261,8 @@ export default function App() {
   const recoveryFailedRevision = useRef<Document | null>(null);
   latestDoc.current = doc;
   const previousTool = useRef<Tool | null>(null),
-    clipboard = useRef<Shape[]>([]);
+    clipboard = useRef<Shape[]>([]),
+    clipboardTracks = useRef<Track[]>([]);
   const modalOpen =
     palette ||
     hub ||
@@ -574,18 +576,27 @@ export default function App() {
     );
     flash("Animated SVG exported");
   }
-  async function frames() {
+  async function frames(format: "png" | "gif" = "png") {
     if (exporting) return;
+    if (
+      format === "gif" &&
+      !(await studioConfirm(
+        "GIF uses adaptive 256-color frames, binary transparency and at most 50 fps. Continue?",
+      ))
+    )
+      return;
     setExporting(true);
     const controller = new AbortController();
     exportAbort.current = controller;
+    const progress = (n: number, total: number) =>
+      flash("Rendering " + n + "/" + total);
     try {
-      await exportPngSequence(
-        doc,
-        (n, total) => flash("Rendering " + n + "/" + total),
-        controller.signal,
+      if (format === "gif")
+        await exportGif(doc, loop, progress, controller.signal);
+      else await exportPngSequence(doc, progress, controller.signal);
+      flash(
+        format === "gif" ? "Animated GIF exported" : "PNG sequence exported",
       );
-      flash("PNG sequence exported");
     } catch (e) {
       flash(String(e));
     } finally {
@@ -600,22 +611,30 @@ export default function App() {
   };
   function duplicate() {
     const groupIds = new Map<string, string>();
-    const copies = b.objects
-      .filter((s) => selected.includes(s.id) && !s.locked)
-      .map((s) => ({
-        ...s,
-        id: uid(),
-        name: s.name + " copy",
-        component: undefined,
-        groupPath: s.groupPath?.map((g) => {
-          if (!groupIds.has(g.id)) groupIds.set(g.id, uid());
-          return { ...g, id: groupIds.get(g.id)! };
-        }),
-        x: s.x + 18,
-        y: s.y + 18,
-      }));
+    const original = b.objects.filter(
+      (s) => selected.includes(s.id) && !s.locked,
+    );
+    const copies = original.map((s) => ({
+      ...s,
+      id: uid(),
+      name: s.name + " copy",
+      component: undefined,
+      groupPath: s.groupPath?.map((g) => {
+        if (!groupIds.has(g.id)) groupIds.set(g.id, uid());
+        return { ...g, id: groupIds.get(g.id)! };
+      }),
+      x: s.x + 18,
+      y: s.y + 18,
+    }));
     if (copies.length) {
-      objects([...b.objects, ...copies]);
+      const next = replaceObjects(doc, [...b.objects, ...copies]);
+      apply({
+        ...next,
+        tracks: [
+          ...next.tracks,
+          ...cloneAnimationTracks(doc.tracks, original, copies),
+        ],
+      });
       select(copies.map((s) => s.id));
     }
   }
@@ -797,6 +816,17 @@ export default function App() {
       });
     }
   }
+  function copySelection() {
+    clipboard.current = b.objects.filter(
+      (s) => selected.includes(s.id) && !s.hidden,
+    );
+    const ids = new Set(clipboard.current.map((s) => s.id));
+    clipboardTracks.current = doc.tracks.filter((t) => ids.has(t.objectId));
+    flash(
+      "Selection copied" +
+        (clipboardTracks.current.length ? " with animation" : ""),
+    );
+  }
   function paste() {
     if (!clipboard.current.length) return;
     try {
@@ -804,8 +834,28 @@ export default function App() {
         x = Math.min(...clipboard.current.map((s) => s.x)) + 18,
         y = Math.min(...clipboard.current.map((s) => s.y)) + 18,
         next = instantiateAsset(a, x, y);
-      objects([...b.objects, ...next]);
+      const pastedTracks = cloneAnimationTracks(
+        clipboardTracks.current,
+        clipboard.current,
+        next,
+      );
+      const duration = Math.max(
+        doc.duration,
+        trackSpan(pastedTracks)?.end ?? 0,
+      );
+      const updated = replaceObjects(doc, [...b.objects, ...next]);
+      apply({
+        ...updated,
+        duration,
+        tracks: [...updated.tracks, ...pastedTracks],
+      });
       select(next.map((s) => s.id));
+      if (duration > doc.duration)
+        flash(
+          "Pasted animation · duration extended to " +
+            duration.toFixed(3) +
+            "s",
+        );
     } catch (e) {
       flash(String(e));
     }
@@ -886,10 +936,7 @@ export default function App() {
         } else if (k === "c") {
           if (selected.length) {
             e.preventDefault();
-            clipboard.current = b.objects.filter(
-              (s) => selected.includes(s.id) && !s.hidden,
-            );
-            flash("Selection copied");
+            copySelection();
           }
         } else if (k === "v") {
           if (clipboard.current.length) {
@@ -999,6 +1046,7 @@ export default function App() {
       ["Export all artboards as PNG ZIP", () => void batch("png")],
       ["Export all artboards (SVG + PNG ZIP)", () => void batch("both")],
       ["Export animated SVG", exportAnimated],
+      ["Export animated GIF", () => void frames("gif")],
       ["Export PNG frame sequence", () => void frames()],
       [
         "Open editable example",
@@ -1017,13 +1065,7 @@ export default function App() {
       ["Redo", () => setHistory(redo)],
       ["Duplicate selection", duplicate],
       ["Delete selection", remove],
-      [
-        "Copy selection",
-        () => {
-          clipboard.current = b.objects.filter((s) => selected.includes(s.id));
-          flash("Selection copied");
-        },
-      ],
+      ["Copy selection", copySelection],
       ["Paste selection", paste],
     ],
     Object: [
@@ -1385,6 +1427,15 @@ export default function App() {
               }}
             >
               Export PNG sequence
+            </button>
+            <button
+              disabled={exporting}
+              onClick={() => {
+                setMenu("");
+                void frames("gif");
+              }}
+            >
+              Export animated GIF
             </button>
             <button
               onClick={() => {
@@ -1759,6 +1810,13 @@ export default function App() {
               apply(updateKey(doc, t.objectId, t.property, old, key))
             }
             setMarkers={(markers) => apply({ ...doc, markers })}
+            replaceTracks={(old, next) => {
+              const replacement = new Map(old.map((t, i) => [t, next[i]]));
+              apply({
+                ...doc,
+                tracks: doc.tracks.map((t) => replacement.get(t) ?? t),
+              });
+            }}
           />
         </div>
         {right &&

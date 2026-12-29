@@ -305,9 +305,13 @@ export function download(name: string, blob: Blob) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
-export async function rasterizePng(d: Document): Promise<Blob> {
+export async function rasterizeCanvas(
+  d: Document,
+  reuse?: HTMLCanvasElement,
+): Promise<HTMLCanvasElement> {
   const b = activeBoard(d);
-  if (b.width * b.height > 64_000_000) throw Error("PNG pixel limit exceeded");
+  if (b.width * b.height > 64_000_000)
+    throw Error("Raster pixel limit exceeded");
   const url = URL.createObjectURL(
     new Blob([svgMarkup(d, undefined, true)], { type: "image/svg+xml" }),
   );
@@ -315,17 +319,25 @@ export async function rasterizePng(d: Document): Promise<Blob> {
     const i = new Image();
     i.src = url;
     await i.decode();
-    const canvas = document.createElement("canvas");
-    canvas.width = b.width;
-    canvas.height = b.height;
-    canvas.getContext("2d")!.drawImage(i, 0, 0);
-    const blob = await new Promise<Blob>((res, rej) =>
-      canvas.toBlob((b) => (b ? res(b) : rej(Error("PNG encoding failed")))),
-    );
-    return blob;
+    const canvas = reuse ?? document.createElement("canvas");
+    const width = Math.max(1, Math.round(b.width)),
+      height = Math.max(1, Math.round(b.height));
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: !!reuse });
+    if (!ctx) throw Error("Canvas rasterizer unavailable");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(i, 0, 0, canvas.width, canvas.height);
+    return canvas;
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+export async function rasterizePng(d: Document): Promise<Blob> {
+  const canvas = await rasterizeCanvas(d);
+  return new Promise<Blob>((res, rej) =>
+    canvas.toBlob((b) => (b ? res(b) : rej(Error("PNG encoding failed")))),
+  );
 }
 export async function exportPng(d: Document) {
   download(d.name + ".png", await rasterizePng(d));

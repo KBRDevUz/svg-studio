@@ -15,7 +15,6 @@ import {
   pathFromPoints,
   polygonPoints,
   pathData,
-  resize,
   interpolated,
   clamp,
 } from "./model";
@@ -26,6 +25,7 @@ import { GpuRenderer, type RendererStatus } from "./renderGpu";
 import { WebGpuRenderer } from "./renderWebGpu";
 import { localPoint } from "./curveMath";
 import { groupMembers } from "./geometry";
+import { resizeAnchored } from "./geometryMetrics";
 import { makeBrushStroke } from "./brush";
 import {
   parametric,
@@ -424,7 +424,7 @@ export function Canvas({
       update(
         g.original.map((s) =>
           s.id === g.id
-            ? resize(
+            ? resizeAnchored(
                 s,
                 Math.max(
                   1,
@@ -863,22 +863,19 @@ export function Canvas({
                     strokeWidth={1.3 / zoom}
                     pointerEvents="none"
                   />
-                  {selected.length === 1 &&
-                    tool === "select" &&
-                    s.rotation === 0 &&
-                    !s.d && (
-                      <rect
-                        x={s.w - 4 / zoom}
-                        y={s.h - 4 / zoom}
-                        width={8 / zoom}
-                        height={8 / zoom}
-                        fill="white"
-                        stroke="#7659ff"
-                        strokeWidth={1.5 / zoom}
-                        className="resize-handle"
-                        onPointerDown={(e) => start(e, s.id, "resize")}
-                      />
-                    )}
+                  {selected.length === 1 && tool === "select" && !s.d && (
+                    <rect
+                      x={s.w - 4 / zoom}
+                      y={s.h - 4 / zoom}
+                      width={8 / zoom}
+                      height={8 / zoom}
+                      fill="white"
+                      stroke="#7659ff"
+                      strokeWidth={1.5 / zoom}
+                      className="resize-handle"
+                      onPointerDown={(e) => start(e, s.id, "resize")}
+                    />
+                  )}
                   {tool === "node" &&
                     s.points.map((p, i) => (
                       <g key={i}>

@@ -230,7 +230,7 @@ export function StudioSelect({
               </div>
             ))}
           </div>,
-          document.body,
+          p.anchor.current?.closest("dialog[open]") ?? document.body,
         )}
     </span>
   );
@@ -514,7 +514,7 @@ export function StudioColor({
               compact
             />
           </div>,
-          document.body,
+          p.anchor.current?.closest("dialog[open]") ?? document.body,
         )}
     </span>
   );

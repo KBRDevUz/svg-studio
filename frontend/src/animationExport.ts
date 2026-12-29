@@ -6,7 +6,7 @@ import {
   replaceObjects,
   type Shape,
 } from "./model";
-import { svgMarkup, download, rasterizePng } from "./format";
+import { svgMarkup, download, rasterizePng, rasterizeCanvas } from "./format";
 import { animationIndex, frameCount } from "./timelineMath";
 
 export function frameDocument(d: Document, time: number): Document {
@@ -159,6 +159,11 @@ export function animatedSvg(
           holdBoundaries.push(
             jump - Math.min(1e-5, (jump - keys[i - 1].time) / 1000),
           );
+        } else if (keys[i - 1].easing === "hold-start") {
+          holdBoundaries.push(
+            keys[i - 1].time +
+              Math.min(1e-5, (keys[i].time - keys[i - 1].time) / 1000),
+          );
         }
   const times = sampleTimes(
     d,
@@ -246,4 +251,60 @@ export async function exportPngSequence(
     d.name + "-frames.zip",
     new Blob([zip as Uint8Array<ArrayBuffer>], { type: "application/zip" }),
   );
+}
+
+/** GIF viewers commonly clamp sub-20ms delays; use <=50 fps and cumulative rounding. */
+export function gifTiming(duration: number, fps: number) {
+  const rate = Math.min(fps, 50),
+    total = frameCount(duration, rate);
+  return {
+    rate,
+    total,
+    time: (i: number) => i / rate,
+    delay: (i: number) =>
+      Math.max(
+        2,
+        Math.round(Math.min(duration, (i + 1) / rate) * 100) -
+          Math.round((i / rate) * 100),
+      ),
+  };
+}
+export async function exportGif(
+  d: Document,
+  loop: boolean,
+  onProgress: (n: number, total: number) => void,
+  signal?: AbortSignal,
+) {
+  const { GifEncoder } = await import("./gifEncoder");
+  const board = activeBoard(d),
+    timing = gifTiming(d.duration, d.fps);
+  if (
+    timing.total > 300 ||
+    board.width * board.height > 2_000_000 ||
+    timing.total * board.width * board.height > 60_000_000
+  )
+    throw Error(
+      "GIF exceeds 300 frames or the 60 million pixel budget. Shorten duration or resolution.",
+    );
+  const canvas = document.createElement("canvas"),
+    encoder = new GifEncoder(
+      Math.max(1, Math.round(board.width)),
+      Math.max(1, Math.round(board.height)),
+      loop,
+    );
+  for (let i = 0; i < timing.total; i++) {
+    if (signal?.aborted) throw Error("Export cancelled");
+    await rasterizeCanvas(frameDocument(d, timing.time(i)), canvas);
+    if (signal?.aborted) throw Error("Export cancelled");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw Error("GIF rasterizer unavailable");
+    encoder.addFrame(
+      ctx.getImageData(0, 0, canvas.width, canvas.height).data,
+      timing.delay(i),
+    );
+    onProgress(i + 1, timing.total);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+  if (signal?.aborted) throw Error("Export cancelled");
+  download(d.name + "-animated.gif", encoder.finish());
 }

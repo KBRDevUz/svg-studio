@@ -1,3 +1,4 @@
+import { CurveEditor, RetimeEditor } from "./MotionEditors";
 import { studioPrompt } from "./studioDialogs";
 import { StudioSelect } from "./StudioControls";
 import { useEffect, useState, useRef, type PointerEvent } from "react";
@@ -16,6 +17,8 @@ import {
   Plus,
   StepBack,
   StepForward,
+  Spline,
+  ArrowLeftRight,
 } from "lucide-react";
 import {
   Document,
@@ -46,6 +49,7 @@ type Props = {
   setFps: (fps: number) => void;
   editKey: (t: Track, old: number, key: Keyframe) => void;
   setMarkers: (m: NonNullable<Document["markers"]>) => void;
+  replaceTracks: (old: Track[], next: Track[]) => void;
 };
 export function Timeline({
   doc,
@@ -65,6 +69,7 @@ export function Timeline({
   setFps,
   editKey,
   setMarkers,
+  replaceTracks,
 }: Props) {
   const [zoom, setZoom] = useState(1),
     [chosen, setChosen] = useState<{
@@ -82,6 +87,20 @@ export function Timeline({
       startX: number;
     } | null>(null);
   const dragRef = useRef(drag);
+  const [curveOpen, setCurveOpen] = useState(false),
+    [retimeOpen, setRetimeOpen] = useState(false);
+  const [focusTrack, setFocusTrack] = useState<{
+    id: string;
+    property: AnimatedProperty;
+  } | null>(null);
+  useEffect(() => {
+    setChosen(null);
+    setFocusTrack(null);
+    setRange(null);
+    setCurveOpen(false);
+    setRetimeOpen(false);
+  }, [doc.id, doc.activeBoard]);
+
   const [range, setRange] = useState<[number, number] | null>(null);
   const start = range ? clamp(range[0], 0, doc.duration) : 0;
   const end = range ? clamp(range[1], start, doc.duration) : doc.duration;
@@ -135,13 +154,22 @@ export function Timeline({
     names = new Map(objects.map((s) => [s.id, s.name])),
     tracks = doc.tracks.filter((t) => names.has(t.objectId) && t.keys.length),
     markers = doc.markers ?? [];
-  function seek(n: number) {
+  const focused = tracks.find(
+    (t) => focusTrack?.id === t.objectId && focusTrack.property === t.property,
+  );
+  const nextCurve = currentTrack?.keys
+    .filter((k) => currentKey && k.time > currentKey.time)
+    .sort((a, b) => a.time - b.time)[0];
+  function seek(n: number, exact = false) {
     setPlaying(false);
-    setTime(snapTime(n, doc.fps, doc.duration));
+    setTime(
+      exact ? clamp(n, 0, doc.duration) : snapTime(n, doc.fps, doc.duration),
+    );
   }
   function pick(t: Track, k: Keyframe) {
+    setFocusTrack({ id: t.objectId, property: t.property });
     setChosen({ id: t.objectId, property: t.property, time: k.time });
-    seek(k.time);
+    seek(k.time, true);
     select([t.objectId]);
   }
   function saveKey() {
@@ -151,7 +179,10 @@ export function Timeline({
     const next = {
       ...draft,
       value,
-      time: snapTime(draft.time, doc.fps, doc.duration),
+      time:
+        draft.time === currentKey.time
+          ? currentKey.time
+          : snapTime(draft.time, doc.fps, doc.duration),
     };
     editKey(currentTrack, currentKey.time, next);
     setChosen({
@@ -159,7 +190,7 @@ export function Timeline({
       property: currentTrack.property,
       time: next.time,
     });
-    seek(next.time);
+    seek(next.time, true);
   }
   function pointerTime(
     e: PointerEvent<HTMLElement>,
@@ -237,7 +268,7 @@ export function Timeline({
           title="Previous keyframe"
           aria-label="Previous keyframe"
           disabled={prevKey === undefined}
-          onClick={() => seek(prevKey ?? 0)}
+          onClick={() => seek(prevKey ?? 0, true)}
         >
           ◇‹
         </button>
@@ -245,7 +276,7 @@ export function Timeline({
           title="Next keyframe"
           aria-label="Next keyframe"
           disabled={nextKey === undefined}
-          onClick={() => seek(nextKey ?? doc.duration)}
+          onClick={() => seek(nextKey ?? doc.duration, true)}
         >
           ›◇
         </button>
@@ -316,6 +347,17 @@ export function Timeline({
         >
           <Flag size={14} />
         </button>
+        <button
+          title="Retime animation"
+          aria-label="Retime animation"
+          disabled={!tracks.length}
+          onClick={() => {
+            setPlaying(false);
+            setRetimeOpen(true);
+          }}
+        >
+          <ArrowLeftRight size={15} /> Retime
+        </button>
         <div className="spacer" />
         <button
           title="Zoom timeline out"
@@ -377,8 +419,13 @@ export function Timeline({
                 {tracks.map((t) => (
                   <button
                     key={t.objectId + t.property}
-                    className="track-label"
-                    onClick={() => select([t.objectId])}
+                    className={
+                      "track-label " + (focused === t ? "selected-track" : "")
+                    }
+                    onClick={() => {
+                      setFocusTrack({ id: t.objectId, property: t.property });
+                      select([t.objectId]);
+                    }}
                   >
                     <Diamond size={12} />
                     <span>
@@ -460,7 +507,7 @@ export function Timeline({
                     onClick={(e) =>
                       e.altKey
                         ? setMarkers(markers.filter((v) => v.id !== m.id))
-                        : seek(m.time)
+                        : seek(m.time, true)
                     }
                   >
                     <Flag size={12} />
@@ -653,8 +700,8 @@ export function Timeline({
                       key={i}
                       type="number"
                       title={"Bezier " + (i + 1)}
-                      min={0}
-                      max={1}
+                      min={i % 2 ? -1 : 0}
+                      max={i % 2 ? 2 : 1}
                       step=".05"
                       value={n}
                       onChange={(e) =>
@@ -663,7 +710,11 @@ export function Timeline({
                           bezier: (draft.bezier ?? presets.smooth).map(
                             (v, j) =>
                               i === j
-                                ? clamp(e.target.valueAsNumber || 0, 0, 1)
+                                ? clamp(
+                                    e.target.valueAsNumber || 0,
+                                    i % 2 ? -1 : 0,
+                                    i % 2 ? 2 : 1,
+                                  )
                                 : v,
                           ) as Bezier,
                         })
@@ -674,6 +725,17 @@ export function Timeline({
               )}
               <button onClick={saveKey} className="sub-button">
                 Apply
+              </button>
+              <button
+                title="Edit easing curve"
+                aria-label="Edit easing curve"
+                disabled={!nextCurve}
+                onClick={() => {
+                  setPlaying(false);
+                  setCurveOpen(true);
+                }}
+              >
+                <Spline size={15} /> Curve
               </button>
               <button
                 title="Duplicate key at playhead"
@@ -701,6 +763,33 @@ export function Timeline({
             </div>
           )}
         </>
+      )}
+      {curveOpen && currentKey && currentTrack && nextCurve && (
+        <CurveEditor
+          value={currentKey}
+          next={nextCurve}
+          property={currentTrack.property}
+          close={() => setCurveOpen(false)}
+          apply={(key) => {
+            editKey(currentTrack, currentKey.time, key);
+            setCurveOpen(false);
+          }}
+        />
+      )}
+      {retimeOpen && tracks.length > 0 && (
+        <RetimeEditor
+          tracks={focused ? [focused] : []}
+          allTracks={tracks}
+          duration={doc.duration}
+          fps={doc.fps}
+          time={time}
+          close={() => setRetimeOpen(false)}
+          apply={(old, next) => {
+            replaceTracks(old, next);
+            setChosen(null);
+            setRetimeOpen(false);
+          }}
+        />
       )}
     </section>
   );
