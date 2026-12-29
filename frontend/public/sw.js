@@ -1,17 +1,13 @@
-const CACHE = "svg-studio-v2";
+const CACHE = "svg-studio-dev";
+const ASSETS = "__SVG_STUDIO_PRECACHE__";
 self.addEventListener("install", (event) =>
   event.waitUntil(
     (async () => {
+      if (!Array.isArray(ASSETS))
+        throw Error("Production precache manifest missing");
       const cache = await caches.open(CACHE);
-      const url = new URL("./", self.location);
-      const response = await fetch(url);
-      if (!response.ok) throw Error("App shell unavailable");
-      await cache.put(url, response.clone());
-      const html = await response.text();
-      const assets = [...html.matchAll(/(?:src|href)="([^"]+)"/g)]
-        .map((m) => new URL(m[1], url))
-        .filter((u) => u.origin === url.origin);
-      await cache.addAll([...assets, new URL("logo.webp", url), new URL("logo-192.png", url), new URL("logo-512.png", url)]);
+      const base = new URL("./", self.location);
+      await cache.addAll([base, ...ASSETS.map((path) => new URL(path, base))]);
       self.skipWaiting();
     })(),
   ),
@@ -28,18 +24,25 @@ self.addEventListener("activate", (event) =>
 );
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (event.request.method !== "GET" || url.origin !== self.location.origin)
+  const base = new URL("./", self.location);
+  if (
+    event.request.method !== "GET" ||
+    url.origin !== base.origin ||
+    !url.pathname.startsWith(base.pathname)
+  )
     return;
+  // Precached application assets remain coherent with this service worker;
+  // do not cache arbitrary API traffic or imported documents.
+  const cachedPath = ASSETS.some(
+    (path) => url.href === new URL(path, base).href,
+  );
+  if (!cachedPath && event.request.mode !== "navigate") return;
   event.respondWith(
-    fetch(event.request).catch(async () => {
+    (async () => {
       const cache = await caches.open(CACHE);
-      return (
-        (await cache.match(event.request)) ||
-        (event.request.mode === "navigate"
-          ? await cache.match(new URL("./", self.location))
-          : undefined) ||
-        Response.error()
-      );
-    }),
+      if (event.request.mode === "navigate")
+        return (await cache.match(base)) || fetch(event.request);
+      return (await cache.match(event.request)) || fetch(event.request);
+    })(),
   );
 });

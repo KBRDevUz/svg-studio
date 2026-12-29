@@ -8,7 +8,7 @@ SVG Studio brings editable vector artwork, procedural brushes, color exploration
 
 [O‘zbekcha](README.uz.md) · [Architecture](docs/architecture.md) · [Compatibility](docs/compatibility.md) · [AI, MCP & plugins](docs/automation.md) · [Roadmap](docs/roadmap.md) · [GNU GPL v3](LICENSE)
 
-> **Development status:** 0.1.0 development source, not a finished production release. The current source contains the working features listed below. Platform packages, external providers and full professional-format interoperability require further QA. Production builds are deliberately gated while the requested feature work continues.
+> **Development status:** 0.1.0 first public preview candidate. Download only published, QA-gated packages from [GitHub Releases](https://github.com/KBRDevUz/svg-studio/releases). Native GPU drivers, external providers, and full professional-format interoperability still require further QA.
 
 ## Who it is for
 
@@ -82,14 +82,14 @@ The desktop app uses the same editor and native Rust project validation. The cur
 
 ### Production packaging (maintainer-controlled)
 
-These commands are documented for the eventual release; they do not publish a release.
+These local commands create packages but do not publish a release.
 
 ```sh
 npm run build
 npm run desktop:build
 ```
 
-Desktop bundles normally appear in `target/release/bundle/` for the host platform. GitHub Actions has a **manual** SVG Studio CI workflow for web, Rust, Windows x64, Linux x64 and macOS. Do not assume a verified installer exists until its platform build and runtime checks pass. No signing, notarization or mobile release is claimed.
+Desktop bundles normally appear in `target/release/bundle/` for the host platform. GitHub Actions has a manual/reusable SVG Studio CI workflow for web, Rust, Windows x64, Linux x64, macOS Apple Silicon and Intel. The explicit release workflow publishes a pre-release only after all QA and packaging jobs succeed and every expected package is verified. Download binary packages and SHA256 checksums from [GitHub Releases](https://github.com/KBRDevUz/svg-studio/releases). The desktop packages are not developer-signed or notarized; mobile release is not claimed.
 
 ## Core workflows
 

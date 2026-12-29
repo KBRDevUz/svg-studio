@@ -1,13 +1,17 @@
 name: SVG Studio CI
 on:
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
   web:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -16,15 +20,20 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:e2e
+      - run: npm run test:e2e -- --workers=2
+      - run: node scripts/smoke-production.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: svg-studio-web
-          path: dist
+          path: dist/
+          if-no-files-found: error
   rust-core:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked -p svgstudio-document-model -p svgstudio-mcp -p svgstudio-geometry
   desktop:
@@ -32,29 +41,50 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - os: windows-2025
             label: windows-x64
-          - os: ubuntu-24.04
+            bundles: nsis,msi
+          - os: ubuntu-22.04
             label: linux-x64
-          - os: macos-latest
-            label: macos
+            bundles: deb,rpm,appimage
+          - os: macos-15
+            label: macos-arm64
+            bundles: dmg
+          - os: macos-15-intel
+            label: macos-x64
+            bundles: dmg
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          shared-key: svg-studio-${{ matrix.label }}
+          cache-on-failure: true
       - name: Install Linux Tauri runtime dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2 rpm
       - run: npm ci
-      - run: npm run desktop:build
+      - run: npm run desktop:build -- --ci --bundles ${{ matrix.bundles }} -- --locked
       - uses: actions/upload-artifact@v4
         with:
           name: svg-studio-${{ matrix.label }}
-          path: target/release/bundle/**
+          path: |
+            target/release/bundle/**/*.msi
+            target/release/bundle/**/*.exe
+            target/release/bundle/**/*.deb
+            target/release/bundle/**/*.rpm
+            target/release/bundle/**/*.AppImage
+            target/release/bundle/**/*.dmg
           if-no-files-found: error

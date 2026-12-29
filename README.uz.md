@@ -4,7 +4,7 @@
 
 **Ochiq kodli vektor dizayn, illyustratsiya, animatsiya va ijodiy avtomatlashtirish muhiti.**
 
-SVG Studio KBRDevUz tomonidan yuritiladigan Rust, React, TypeScript va Tauri 2 asosidagi loyiha. Brauzer hamda desktop muharriri umumiy koddan foydalanadi. Hozirgi 0.1.0 manba kodi rivojlantirish bosqichida: final build va reliz hali tasdiqlanmagan.
+SVG Studio KBRDevUz tomonidan yuritiladigan Rust, React, TypeScript va Tauri 2 asosidagi loyiha. Brauzer hamda desktop muharriri umumiy koddan foydalanadi. 0.1.0 — birinchi sinov relizi uchun nomzod. QA va paketlash muvaffaqiyatli tugagandagina [GitHub Releases](https://github.com/KBRDevUz/svg-studio/releases) sahifasida Windows x64, Linux x64, macOS ARM64/x64 va web paketlari e’lon qilinadi. Paketlar developer-imzo/notarizatsiyaga ega emas; barqaror ishlab chiqarish relizi emas.
 
 [To‘liq inglizcha README](README.md) · [Yo‘l xaritasi](docs/roadmap.md) · [Format mosligi](docs/compatibility.md) · [AI/MCP/plugin qo‘llanmasi](docs/automation.md)
 

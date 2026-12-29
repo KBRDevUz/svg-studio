@@ -4,8 +4,14 @@
   "version": "0.1.0",
   "identifier": "uz.kbrdev.svgstudio",
   "build": {
-    "beforeDevCommand": { "script": "npm run dev", "cwd": "../../.." },
-    "beforeBuildCommand": { "script": "npm run build", "cwd": "../../.." },
+    "beforeDevCommand": {
+      "script": "npm run dev",
+      "cwd": "../../.."
+    },
+    "beforeBuildCommand": {
+      "script": "npm run build",
+      "cwd": "../../.."
+    },
     "devUrl": "http://localhost:1420",
     "frontendDist": "../../../dist"
   },
@@ -31,6 +37,9 @@
       "icons/128x128.png",
       "icons/icon.ico",
       "icons/icon.icns"
-    ]
+    ],
+    "license": "GPL-3.0-only",
+    "licenseFile": "../../../LICENSE",
+    "category": "GraphicsAndDesign"
   }
 }
