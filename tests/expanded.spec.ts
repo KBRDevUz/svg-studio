@@ -4,6 +4,9 @@ test("nested grouping and boolean geometry remain undoable", async ({
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page.locator("input[type=file]").setInputFiles({
     name: "geometry.svg",
     mimeType: "image/svg+xml",
@@ -31,6 +34,9 @@ test("brush studio creates an editable vector stroke and retains its layer", asy
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page.getByRole("button", { name: "Brush (J)", exact: true }).click();
   await expect(page.getByPlaceholder("Search brushes…")).toBeVisible();
   const a = await page.locator(".workspace-svg").boundingBox();
@@ -162,6 +168,9 @@ test("real Wasm plugin worker proposes changes, only applied after approval", as
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page.getByRole("button", { name: "Plugins", exact: true }).click();
   await page
     .getByRole("button", { name: "Plugin Studio", exact: true })

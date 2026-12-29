@@ -154,7 +154,7 @@ export class GifEncoder {
   constructor(
     readonly width: number,
     readonly height: number,
-    loop: boolean,
+    loop: boolean | number,
   ) {
     if (
       !Number.isInteger(width) ||
@@ -181,11 +181,14 @@ export class GifEncoder {
         0,
       ]),
     );
-    if (loop)
+    const cycles = typeof loop === "boolean" ? (loop ? 0 : 1) : loop;
+    if (!Number.isInteger(cycles) || cycles < 0 || cycles > 65536)
+      throw Error("Invalid GIF repeat count");
+    if (cycles !== 1)
       this.push(
         Uint8Array.from([0x21, 0xff, 11]),
         ascii("NETSCAPE2.0"),
-        Uint8Array.from([3, 1, 0, 0, 0]),
+        Uint8Array.from([3, 1, ...le(cycles === 0 ? 0 : cycles - 1), 0]),
       );
   }
   private push(...parts: Uint8Array<ArrayBuffer>[]) {

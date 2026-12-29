@@ -1,28 +1,140 @@
-import { parseSvgPath } from "./svgPath";
+import { parseSvgPath, type Subpath } from "./svgPath";
 import {
   Point,
   Shape,
   shape,
   polygonPoints,
   pathFromPoints,
+  pathData,
   uid,
 } from "./model";
 import { worldPoint } from "./geometry";
+/** Editable contours are local to the layer, so transforms, fills and animation IDs remain intact. */
+const contoursCache = new WeakMap<Shape, Subpath[]>();
+export function nodeContours(s: Shape): Subpath[] {
+  if (s.kind !== "path") return [];
+  if (!s.d && !s.regions?.length)
+    return s.points.length ? [{ points: s.points, closed: s.closed }] : [];
+  const cached = contoursCache.get(s);
+  if (cached) return cached;
+  const contours = parseSvgPath(pathData(s));
+  contoursCache.set(s, contours);
+  return contours;
+}
+function contourShape(s: Shape, contour: Subpath): Shape {
+  return { ...s, ...contour, d: "", regions: undefined };
+}
+/** Normalize only when a user edits. Encoded compound paths remain a single layer. */
+function withContours(s: Shape, contours: readonly Subpath[]): Shape {
+  if (
+    !contours.length ||
+    contours.reduce((n, c) => n + c.points.length, 0) > 20000
+  )
+    throw Error("Editable contour budget exceeded");
+  if (!s.d && !s.regions?.length && contours.length === 1)
+    return { ...s, ...contours[0] };
+  const bounded = (n: number) => {
+    if (!Number.isFinite(n) || Math.abs(n) > 1e7)
+      throw Error("Invalid contour coordinate");
+    return Number(n.toFixed(6));
+  };
+  const d = contours
+    .map((c) =>
+      pathData(
+        contourShape(s, {
+          ...c,
+          points: c.points.map((p) => ({
+            x: bounded(p.x),
+            y: bounded(p.y),
+            ...(p.inX !== undefined
+              ? { inX: bounded(p.inX), inY: bounded(p.inY ?? 0) }
+              : {}),
+            ...(p.outX !== undefined
+              ? { outX: bounded(p.outX), outY: bounded(p.outY ?? 0) }
+              : {}),
+          })),
+        }),
+      ),
+    )
+    .join(" ");
+  if (d.length > 200000)
+    throw Error("Edited path exceeds the SVG geometry limit");
+  // Verify generated absolute coordinates too, including control point sums.
+  const parsed = parseSvgPath(d);
+  if (parsed.length !== contours.length) throw Error("Invalid edited contour");
+  const result = {
+    ...s,
+    points: [],
+    d,
+    regions: undefined,
+    evenOdd: s.evenOdd || !!s.regions?.length,
+    closed: contours.every((c) => c.closed),
+  };
+  contoursCache.set(result, parsed);
+  return result;
+}
+export function editContour(
+  s: Shape,
+  contourIndex: number,
+  edit: (p: Shape) => Shape,
+): Shape {
+  const contours = nodeContours(s);
+  const active = contours[contourIndex];
+  if (!active) throw Error("Contour no longer exists");
+  const next = edit(contourShape(s, active));
+  return withContours(
+    s,
+    contours.map((c, i) =>
+      i === contourIndex ? { points: next.points, closed: next.closed } : c,
+    ),
+  );
+}
+export type AnchorOperation =
+  | "Insert"
+  | "Remove"
+  | "Smooth"
+  | "Corner"
+  | "Split";
+export function editPathAnchor(
+  s: Shape,
+  contour: number,
+  index: number,
+  operation: AnchorOperation,
+): Shape[] {
+  const contours = nodeContours(s);
+  const active = contours[contour];
+  if (!active?.points[index]) throw Error("Anchor no longer exists");
+  const p = contourShape(s, active);
+  const result =
+    operation === "Insert"
+      ? [insertNode(p, index)]
+      : operation === "Remove"
+        ? [removeNode(p, index)]
+        : operation === "Smooth"
+          ? [smoothNodes(p, index)]
+          : operation === "Corner"
+            ? [cornerNode(p, index)]
+            : splitPath(p, index);
+  if (!s.d && !s.regions?.length) return result;
+  const next = [...contours];
+  next.splice(
+    contour,
+    1,
+    ...result.map(({ points, closed }) => ({ points, closed })),
+  );
+  return [withContours(s, next)];
+}
 export function toEditablePath(s: Shape): Shape {
   if (s.kind === "path" && !s.d && !s.regions) return s;
   let points: Point[] = [],
     closed = true;
-  if (s.kind === "path" && s.d) {
-    const contours = parseSvgPath(s.d);
-    if (contours.length !== 1)
-      throw Error(
-        "Compound raw paths cannot be represented by one editable contour",
-      );
+  if (s.kind === "path" && (s.d || s.regions?.length)) {
+    const contours = nodeContours(s);
+    if (!contours.length) throw Error("No editable contours");
+    if (contours.length > 1) return withContours(s, contours);
     return {
-      ...s,
-      points: contours[0].points,
-      closed: contours[0].closed,
-      d: "",
+      ...contourShape(s, contours[0]),
+      evenOdd: s.evenOdd || !!s.regions?.length,
     };
   }
   if (s.kind === "rect") {
@@ -84,10 +196,16 @@ export function reversePoints(p: Point[]): Point[] {
   }));
 }
 export function reversePath(s: Shape): Shape {
-  return {
-    ...toEditablePath(s),
-    points: reversePoints(toEditablePath(s).points),
-  };
+  const editable = toEditablePath(s);
+  if (editable.d || editable.regions?.length)
+    return withContours(
+      editable,
+      nodeContours(editable).map((c) => ({
+        ...c,
+        points: reversePoints(c.points),
+      })),
+    );
+  return { ...editable, points: reversePoints(editable.points) };
 }
 export function cornerNode(s: Shape, i: number): Shape {
   return {
@@ -96,6 +214,15 @@ export function cornerNode(s: Shape, i: number): Shape {
   };
 }
 export function smoothNodes(s: Shape, only?: number): Shape {
+  if (s.d || s.regions?.length) {
+    return withContours(
+      s,
+      nodeContours(s).map((c) => {
+        const next = smoothNodes(contourShape(s, c), only);
+        return { points: next.points, closed: next.closed };
+      }),
+    );
+  }
   const pts = s.points;
   return {
     ...s,
@@ -191,6 +318,14 @@ function distanceToSegment(p: Point, a: Point, b: Point) {
   return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
 }
 export function simplifyPath(s: Shape, tolerance = 2): Shape {
+  if (s.d || s.regions?.length)
+    return withContours(
+      s,
+      nodeContours(s).map((c) => {
+        const next = simplifyPath(contourShape(s, c), tolerance);
+        return { points: next.points, closed: next.closed };
+      }),
+    );
   if (s.points.some((p) => p.inX !== undefined || p.outX !== undefined))
     throw Error("Simplification currently supports polyline nodes only.");
   if (s.closed || s.points.length < 3) return s;

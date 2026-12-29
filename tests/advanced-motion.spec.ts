@@ -3,6 +3,9 @@ import { readFile } from "node:fs/promises";
 async function prepare(page: import("@playwright/test").Page) {
   await page.goto("/");
   await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
+  await page
     .locator("input[type=file]")
     .first()
     .setInputFiles({

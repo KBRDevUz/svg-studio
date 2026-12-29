@@ -519,7 +519,13 @@ export function drawCanvasShape(
   c.globalCompositeOperation = (
     a?.blend && a.blend !== "normal" ? a.blend : "source-over"
   ) as GlobalCompositeOperation;
-  if (a?.blur && "filter" in c) c.filter = "blur(" + a.blur / 2 + "px)";
+  if ("filter" in c && (a?.blur || a?.colorEffect))
+    c.filter = [
+      a.colorEffect ? a.colorEffect + "(1)" : "",
+      a.blur ? "blur(" + a.blur / 2 + "px)" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
   if (a?.shadow) {
     const v = a.shadow;
     c.shadowColor = colorAlpha(v.color, v.opacity);
@@ -686,6 +692,7 @@ export type Camera = {
   zoom: number;
   pan: Point;
   grid: boolean;
+  gridSize?: number;
 };
 export function renderViewport(
   canvas: HTMLCanvasElement,
@@ -713,15 +720,16 @@ export function renderViewport(
   c.globalAlpha = b.backgroundOpacity ?? 1;
   c.fillRect(0, 0, b.width, b.height);
   c.globalAlpha = 1;
-  if (view.grid && zoom > 0.25) {
+  const gridStep = Math.max(2, Math.min(256, view.gridSize ?? 10));
+  if (view.grid && zoom * gridStep > 2.5) {
     c.strokeStyle = "#dadbe5";
     c.lineWidth = 0.5 / zoom;
     c.beginPath();
-    for (let k = 0; k <= b.width; k += 10) {
+    for (let k = 0; k <= b.width; k += gridStep) {
       c.moveTo(k, 0);
       c.lineTo(k, b.height);
     }
-    for (let k = 0; k <= b.height; k += 10) {
+    for (let k = 0; k <= b.height; k += gridStep) {
       c.moveTo(0, k);
       c.lineTo(b.width, k);
     }

@@ -99,8 +99,32 @@ export function toRegions(s: Shape): MultiPolygon {
     local = flattenPath(s.points, true);
   else if (s.kind === "path" && s.d) {
     const paths = parseSvgPath(s.d);
+    if (paths.length > 1 && s.evenOdd && paths.every((p) => p.closed)) {
+      if (paths.length > 128)
+        throw Error(
+          "Compound geometry exceeds contour limit for Boolean operations",
+        );
+      let total = 0;
+      const polygons: MultiPolygon[] = [];
+      for (const p of paths) {
+        const ring: Pair[] = flattenPath(p.points, true).map((v) => {
+          const q = worldPoint(s, v);
+          return [q.x, q.y];
+        });
+        if (ring.length < 3) continue;
+        ring.push([...ring[0]] as Pair);
+        total += ring.length;
+        if (total > 20000) throw Error("Compound geometry exceeds point limit");
+        polygons.push([[ring]]);
+      }
+      if (!polygons.length) throw Error("No closed compound geometry");
+      const [first, ...rest] = polygons;
+      return rest.length ? xor(first, ...rest) : first;
+    }
     if (paths.length !== 1 || !paths[0].closed)
-      throw Error("Convert compound imported path before Boolean operations");
+      throw Error(
+        "Compound Boolean operations require closed even-odd contours",
+      );
     local = flattenPath(paths[0].points, true);
   } else
     throw Error(

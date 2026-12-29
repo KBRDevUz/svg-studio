@@ -114,6 +114,7 @@ export function webGpuGeometry(
     s.alphaMasks?.length ||
     a?.shadow ||
     a?.blur ||
+    a?.colorEffect ||
     a?.dash?.length ||
     s.w <= 0 ||
     s.h <= 0 ||
@@ -210,6 +211,7 @@ export class WebGpuRenderer {
       !s.alphaMasks?.length &&
       !s.appearance?.shadow &&
       !s.appearance?.blur &&
+      !s.appearance?.colorEffect &&
       s.w > 0 &&
       s.h > 0
     );
@@ -605,15 +607,16 @@ export class WebGpuRenderer {
       c.fillStyle = b.background ?? "#fff";
       c.fillRect(0, 0, b.width, b.height);
       c.globalAlpha = 1;
-      if (view.grid && z > 0.25) {
+      const gridStep = Math.max(2, Math.min(256, view.gridSize ?? 10));
+      if (view.grid && z * gridStep > 2.5) {
         c.strokeStyle = "#dadbe5";
         c.lineWidth = 0.5 / z;
         c.beginPath();
-        for (let x = 0; x <= b.width; x += 10) {
+        for (let x = 0; x <= b.width; x += gridStep) {
           c.moveTo(x, 0);
           c.lineTo(x, b.height);
         }
-        for (let y = 0; y <= b.height; y += 10) {
+        for (let y = 0; y <= b.height; y += gridStep) {
           c.moveTo(0, y);
           c.lineTo(b.width, y);
         }

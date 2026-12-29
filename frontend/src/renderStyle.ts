@@ -1,3 +1,4 @@
+import { colorEffects } from "./effects";
 import { Shape, Paint, defaultTypography, GradientGeometry } from "./model";
 export const escapeXml = (s: string) =>
   s
@@ -58,7 +59,7 @@ export const textLayout = (s: Shape) => {
   };
 };
 export const hasEffect = (s: Shape) =>
-  !!(s.appearance?.shadow || s.appearance?.blur);
+  !!(s.appearance?.shadow || s.appearance?.blur || s.appearance?.colorEffect);
 export function effectsMarkup(s: Shape) {
   if (!hasEffect(s)) return "";
   const a = s.appearance!,
@@ -70,7 +71,7 @@ export function effectsMarkup(s: Shape) {
       (a.blur ?? 0) * 4,
       v ? Math.max(Math.abs(v.x), Math.abs(v.y)) + v.blur * 4 : 0,
     ) + (s.strokeWidth || 0);
-  return `<filter id="${effectId(s.id)}" filterUnits="userSpaceOnUse" x="${-padding}" y="${-padding}" width="${s.w + padding * 2}" height="${s.h + padding * 2}" color-interpolation-filters="sRGB">${a.blur ? `<feGaussianBlur stdDeviation="${a.blur / 2}"/>` : ""}${v ? `<feDropShadow dx="${v.x}" dy="${v.y}" stdDeviation="${v.blur / 2}" flood-color="${escapeXml(v.color)}" flood-opacity="${v.opacity}"/>` : ""}</filter>`;
+  return `<filter id="${effectId(s.id)}" filterUnits="userSpaceOnUse" x="${-padding}" y="${-padding}" width="${s.w + padding * 2}" height="${s.h + padding * 2}" color-interpolation-filters="sRGB">${a.colorEffect ? `<feColorMatrix type="matrix" values="${colorEffects[a.colorEffect]}"/>` : ""}${a.blur ? `<feGaussianBlur stdDeviation="${a.blur / 2}"/>` : ""}${v ? `<feDropShadow dx="${v.x}" dy="${v.y}" stdDeviation="${v.blur / 2}" flood-color="${escapeXml(v.color)}" flood-opacity="${v.opacity}"/>` : ""}</filter>`;
 }
 export function appearanceMarkup(s: Shape) {
   const a = s.appearance;

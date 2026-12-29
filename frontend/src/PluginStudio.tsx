@@ -15,11 +15,13 @@ export function PluginStudio({
   selected,
   apply,
   close,
+  openSvgPaste,
 }: {
   doc: Document;
   selected: string[];
   apply: (d: Document) => void;
   close: () => void;
+  openSvgPaste?: () => void;
 }) {
   const [plugins, setPlugins] = useState<PluginPackage[]>([]),
     [current, setCurrent] = useState(""),
@@ -30,6 +32,9 @@ export function PluginStudio({
     [ops, setOps] = useState<Operation[]>([]),
     [checked, setChecked] = useState<number[]>([]);
   const base = useRef<Document | null>(null);
+  const latest = useRef(doc);
+  latest.current = doc;
+  const [search, setSearch] = useState("");
   const pkg = plugins.find((p) => p.manifest.id === current);
   useEffect(() => {
     storedPlugins()
@@ -41,6 +46,7 @@ export function PluginStudio({
       );
   }, []);
   async function install(file: File) {
+    if (busy) return;
     try {
       if (file.size > 2_200_000)
         throw Error("Plugin exceeds package size limit");
@@ -114,6 +120,8 @@ export function PluginStudio({
           })),
       };
       const output = await executePlugin(pkg, input, pkg.manifest.permissions);
+      if (latest.current !== doc)
+        throw Error("Document changed while plugin was running; run again");
       setResult(output);
       if (pkg.manifest.permissions.includes("document.propose")) {
         const parsed = parseOperations(output);
@@ -139,6 +147,8 @@ export function PluginStudio({
         !(await studioConfirm("Delete the explicitly selected layers?"))
       )
         return;
+      if (base.current !== latest.current)
+        throw Error("Document changed during approval; run plugin again");
       apply(applyOperations(doc, chosen));
       setOps([]);
       setChecked([]);
@@ -163,8 +173,39 @@ export function PluginStudio({
           </button>
         </header>
         <div className="ai-grid">
-          <aside className="ai-settings">
-            <h4>Installed plugins</h4>
+          <aside
+            className="ai-settings"
+            onDragOver={(e) => {
+              if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const file = e.dataTransfer.files[0];
+              if (file && file.name.endsWith(".svgplugin")) void install(file);
+              else setStatus("Drop a .svgplugin package");
+            }}
+          >
+            <h4>Built-in plugins</h4>
+            {openSvgPaste && (
+              <button
+                disabled={busy}
+                className="plugin-row"
+                onClick={openSvgPaste}
+              >
+                <Puzzle size={16} />
+                <span>
+                  SVG Paste <small>Web source editor · built-in</small>
+                </span>
+              </button>
+            )}
+            <h4>Installed plugins ({plugins.length})</h4>
+            <input
+              aria-label="Search installed plugins"
+              placeholder="Search plugins"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
             <label className="sub-button import-label">
               <Upload size={14} /> Install local .svgplugin
               <input
@@ -176,28 +217,41 @@ export function PluginStudio({
                 }}
               />
             </label>
-            {plugins.map((p) => (
-              <button
-                key={p.manifest.id}
-                className={
-                  "plugin-row " + (p.manifest.id === current ? "active" : "")
-                }
-                onClick={() => {
-                  setCurrent(p.manifest.id);
-                  setOps([]);
-                  setResult("");
-                }}
-              >
-                <Puzzle size={15} />
-                <span>
-                  {p.manifest.name}
-                  <small>
-                    {p.manifest.version} ·{" "}
-                    {enabled.includes(p.manifest.id) ? "Enabled" : "Disabled"}
-                  </small>
-                </span>
-              </button>
-            ))}
+            {plugins
+              .filter((p) =>
+                (
+                  p.manifest.name +
+                  " " +
+                  p.manifest.id +
+                  " " +
+                  p.manifest.description
+                )
+                  .toLowerCase()
+                  .includes(search.toLowerCase()),
+              )
+              .map((p) => (
+                <button
+                  key={p.manifest.id}
+                  disabled={busy}
+                  className={
+                    "plugin-row " + (p.manifest.id === current ? "active" : "")
+                  }
+                  onClick={() => {
+                    setCurrent(p.manifest.id);
+                    setOps([]);
+                    setResult("");
+                  }}
+                >
+                  <Puzzle size={15} />
+                  <span>
+                    {p.manifest.name}
+                    <small>
+                      {p.manifest.version} ·{" "}
+                      {enabled.includes(p.manifest.id) ? "Enabled" : "Disabled"}
+                    </small>
+                  </span>
+                </button>
+              ))}
             <small>
               Packages restore disabled. Execution must be approved. WASM has a
               16 MB linear memory limit, no imports and a two-second worker

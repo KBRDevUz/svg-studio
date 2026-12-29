@@ -51,6 +51,9 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}/preview/`);
   await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
+  await page
     .getByRole("button", { name: "Rectangle (R)", exact: true })
     .waitFor();
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
@@ -67,8 +70,21 @@ try {
   await context.setOffline(true);
   await page.reload();
   await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
+  await page
     .getByRole("button", { name: "Rectangle (R)", exact: true })
     .waitFor();
+  await page.getByRole("button", { name: "Icon Studio", exact: true }).click();
+  const icons = page.getByRole("dialog", { name: "Icon Studio" });
+  await icons.getByLabel("Search icons").fill("arrow-left");
+  await icons
+    .getByRole("button", { name: "Select arrow-left", exact: true })
+    .waitFor();
+  assert(
+    cache.some((url) => /\/icon-license\.txt$/.test(url)),
+    "Icon license missing from offline application",
+  );
   assert.deepEqual(errors, []);
   console.log(
     "Production web build, subdirectory deployment, versioned precache and offline reload passed.",

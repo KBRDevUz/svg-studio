@@ -1,5 +1,6 @@
 import { studioPrompt } from "./studioDialogs";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { reorderLayers } from "./layerDrag";
 import {
   ChevronDown,
   ChevronRight,
@@ -61,6 +62,8 @@ export function LayerTree({
   apply: (s: Shape[]) => void;
   query: string;
 }) {
+  const dragging = useRef<string[]>([]);
+  const [drop, setDrop] = useState<{ id: string; above: boolean } | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   function choose(ids: string[], shift: boolean) {
     if (!shift) select(ids);
@@ -88,9 +91,56 @@ export function LayerTree({
           className={
             "layer-row " +
             (selected.includes(s.id) ? "selected" : "") +
-            (s.hidden ? " hidden-layer" : "")
+            (s.hidden ? " hidden-layer" : "") +
+            (drop?.id === s.id
+              ? drop.above
+                ? " layer-drop-above"
+                : " layer-drop-below"
+              : "")
           }
           style={{ paddingLeft: 10 + depth * 12 }}
+          draggable={!s.locked && !s.component && !query}
+          onDragStart={(e) => {
+            if (s.locked || s.component || query) {
+              e.preventDefault();
+              return;
+            }
+            dragging.current = selected.includes(s.id) ? selected : [s.id];
+            e.dataTransfer.setData(
+              "application/x-svgstudio-layer",
+              JSON.stringify(dragging.current),
+            );
+            e.dataTransfer.effectAllowed = "move";
+          }}
+          onDragOver={(e) => {
+            if (!dragging.current.length || dragging.current.includes(s.id))
+              return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = "move";
+            const r = e.currentTarget.getBoundingClientRect();
+            setDrop({ id: s.id, above: e.clientY < r.top + r.height / 2 });
+          }}
+          onDragLeave={() => setDrop(null)}
+          onDragEnd={() => {
+            dragging.current = [];
+            setDrop(null);
+          }}
+          onDrop={(e) => {
+            if (!dragging.current.length) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const r = e.currentTarget.getBoundingClientRect(),
+              next = reorderLayers(
+                objects,
+                dragging.current,
+                s.id,
+                e.clientY < r.top + r.height / 2,
+              );
+            dragging.current = [];
+            setDrop(null);
+            if (next !== objects) apply(next);
+          }}
         >
           <button
             className="layer-name"

@@ -87,3 +87,64 @@ export function clampAnimatedValue(property: AnimatedProperty, value: number) {
       : -1e7;
   return Math.min(1e7, Math.max(min, value));
 }
+
+/** Total cycles; 0 means unbounded. Explicit non-looping export always plays once. */
+export function effectiveRepeats(
+  saved: number | undefined,
+  loop?: boolean,
+): number {
+  if (loop === false) return 1;
+  if (loop === true && saved === 1) return 0;
+  return saved ?? 0;
+}
+export type PlaybackDirection = "forward" | "reverse" | "pingpong";
+export function playbackSample(
+  initial: number,
+  elapsed: number,
+  start: number,
+  end: number,
+  fps: number,
+  direction: PlaybackDirection,
+  repeats: number,
+): { time: number; done: boolean; cycle: number } {
+  const span = end - start;
+  if (!(span > 0) || !(fps > 0)) return { time: start, done: true, cycle: 0 };
+  const at = Math.max(start, Math.min(end, initial)),
+    reverse = direction === "reverse";
+  const period = direction === "pingpong" ? span * 2 : span;
+  const offset = reverse ? end - at : at - start;
+  const travel = Math.max(0, elapsed) + offset;
+  if (repeats > 0 && travel >= period * repeats)
+    return {
+      time: direction === "forward" ? end : start,
+      done: true,
+      cycle: repeats,
+    };
+  const cycle = Math.floor(travel / period);
+  const phase = travel % period;
+  const backwards = reverse || (direction === "pingpong" && phase > span);
+  const raw =
+    direction === "pingpong"
+      ? start + (phase <= span ? phase : 2 * span - phase)
+      : reverse
+        ? end - phase
+        : start + phase;
+  const eps = 1e-8;
+  const time =
+    raw >= end - eps
+      ? end
+      : raw <= start + eps
+        ? start
+        : Math.max(
+            start,
+            Math.min(
+              end,
+              start +
+                (backwards
+                  ? Math.ceil((raw - start) * fps - eps)
+                  : Math.floor((raw - start) * fps + eps)) /
+                  fps,
+            ),
+          );
+  return { time, done: false, cycle: cycle + 1 };
+}

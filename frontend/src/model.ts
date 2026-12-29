@@ -52,6 +52,7 @@ export type Appearance = {
     opacity: number;
   };
   blur?: number;
+  colorEffect?: "grayscale" | "sepia" | "invert";
   flipX?: boolean;
   flipY?: boolean;
 };
@@ -267,6 +268,8 @@ export type Document = {
   markers?: { id: string; time: number; label: string }[];
   workArea?: [number, number];
   components?: ComponentDefinition[];
+  svgScript?: string; // Inert source; only included by explicit interactive export.
+  repeatCount?: number; // Total playback cycles; 0 is infinite, undefined is legacy default.
 };
 export const uid = () =>
   globalThis.crypto.randomUUID?.() ??
@@ -407,6 +410,8 @@ export function resize(s: Shape, w: number, h: number): Shape {
   if (s.w === w && s.h === h) return { ...s };
   const sx = w / (s.w || 1),
     sy = h / (s.h || 1);
+  const raw = s.d ? scaledMotionPath(s, w, h) : s.d;
+  if (s.d && raw === undefined) return { ...s };
   const scalePoint = (p: Point): Point => ({
     ...p,
     x: p.x * sx,
@@ -420,6 +425,7 @@ export function resize(s: Shape, w: number, h: number): Shape {
     ...s,
     w,
     h,
+    ...(raw !== undefined ? { d: raw } : {}),
     ...(s.regions
       ? {
           regions: s.regions.map((p) =>
@@ -545,6 +551,21 @@ export function parseDocument(raw: string): Document {
     !Array.isArray(d.tracks)
   )
     throw Error("Unsupported or invalid project schema");
+  if (
+    d.repeatCount !== undefined &&
+    (!num(d.repeatCount) ||
+      !Number.isInteger(d.repeatCount) ||
+      Number(d.repeatCount) < 0 ||
+      Number(d.repeatCount) > 65536)
+  )
+    throw Error("Invalid animation repeat count");
+  if (
+    d.svgScript !== undefined &&
+    (typeof d.svgScript !== "string" ||
+      d.svgScript.length > 64000 ||
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(d.svgScript))
+  )
+    throw Error("Invalid SVG JavaScript");
   const ids = new Set<string>();
   const objects = new Set<string>();
   for (const b of d.boards) {
@@ -707,6 +728,10 @@ export function parseDocument(raw: string): Document {
             (!Array.isArray(a.dash) ||
               a.dash.length > 16 ||
               a.dash.some((n) => !num(n) || n < 0 || n > 10000))) ||
+          (a.colorEffect !== undefined &&
+            !["grayscale", "sepia", "invert"].includes(
+              String(a.colorEffect),
+            )) ||
           (a.blur !== undefined &&
             (!num(a.blur) || a.blur < 0 || a.blur > 500)) ||
           ["flipX", "flipY"].some(
@@ -1001,25 +1026,29 @@ function scaledMotionPath(s: Shape, w: number, h: number): string | undefined {
     rawMotionPaths.set(s, paths);
   }
   if (!paths?.length) return undefined;
-  // Keep the source path immutable; the evaluated frame has transformed local
-  // Béziers (arcs are converted by the existing SVG parser).
-  return paths
+  // Cache the parsed source, then scale each independent subpath once.
+  const sx = w / (s.w || 1),
+    sy = h / (s.h || 1),
+    q = (n: number) => Math.round(n * 1e6) / 1e6;
+  const d = paths
     .map((p) =>
-      pathData(
-        resize(
-          {
-            ...s,
-            d: "",
-            regions: undefined,
-            points: p.points,
-            closed: p.closed,
-          },
-          w,
-          h,
-        ),
-      ),
+      pathData({
+        ...s,
+        d: "",
+        regions: undefined,
+        closed: p.closed,
+        points: p.points.map((v) => ({
+          x: q(v.x * sx),
+          y: q(v.y * sy),
+          ...(v.inX !== undefined ? { inX: q(v.inX * sx) } : {}),
+          ...(v.inY !== undefined ? { inY: q(v.inY * sy) } : {}),
+          ...(v.outX !== undefined ? { outX: q(v.outX * sx) } : {}),
+          ...(v.outY !== undefined ? { outY: q(v.outY * sy) } : {}),
+        })),
+      }),
     )
     .join(" ");
+  return d.length <= 200000 && !/NaN|Infinity/.test(d) ? d : undefined;
 }
 export function interpolated(s: Shape, tracks: Track[], time: number): Shape {
   const properties = animationIndex(tracks).get(s.id);
@@ -1037,17 +1066,15 @@ export function interpolated(s: Shape, tracks: Track[], time: number): Shape {
   if (!changed) return s;
   const w = values.w ?? s.w,
     h = values.h ?? s.h;
-  const raw = scaledMotionPath(s, w, h);
-  if (s.d && raw === undefined) {
-    // Invalid legacy raw paths should not crash playback or move their center.
+  const scaled = resize(s, w, h);
+  if (s.d && (scaled.w !== w || scaled.h !== h)) {
+    // Legacy/oversized raw path should not crash playback or change its center.
     delete values.w;
     delete values.h;
   }
-  const scaled = resize(s, values.w ?? s.w, values.h ?? s.h);
   return {
     ...scaled,
     ...values,
-    ...(raw !== undefined ? { d: raw } : {}),
     ...(values.fontSize !== undefined && s.textRuns?.length
       ? {
           textRuns: s.textRuns.map((run) => ({
@@ -1112,6 +1139,14 @@ export function updateKey(
     ...d,
     tracks: d.tracks.map((t) => {
       if (t.objectId !== objectId || t.property !== property) return t;
+      // A move/duplicate must not silently erase another key. setKey still edits
+      // an existing key explicitly by supplying its original time.
+      if (
+        t.keys.some(
+          (k) => k.time !== originalTime && Math.abs(k.time - time) < 1e-8,
+        )
+      )
+        return t;
       const keys = normalizeKeys([
         ...t.keys.filter(
           (k) => k.time !== originalTime && Math.abs(k.time - time) > 1e-8,

@@ -7,7 +7,7 @@ import {
   type Shape,
 } from "./model";
 import { svgMarkup, download, rasterizePng, rasterizeCanvas } from "./format";
-import { animationIndex, frameCount } from "./timelineMath";
+import { animationIndex, frameCount, effectiveRepeats } from "./timelineMath";
 
 export function frameDocument(d: Document, time: number): Document {
   return replaceObjects(
@@ -105,7 +105,9 @@ export function animatedSvg(
   d: Document,
   options: { loop?: boolean; range?: ExportRange } = {},
 ): { markup: string; warnings: string[] } {
-  const loop = options.loop ?? true;
+  const repeats = effectiveRepeats(d.repeatCount, options.loop),
+    infinite = repeats === 0;
+  const repeatText = infinite ? "indefinite" : String(repeats);
   const range = exportRange(d, options.range),
     { start, end: rangeEnd, duration } = range;
   const fraction = (t: number) => (t - start) / duration;
@@ -116,13 +118,51 @@ export function animatedSvg(
   const warnings: string[] = [];
   if (!tracks.length) return { markup: svgMarkup(d), warnings };
   const index = animationIndex(d.tracks);
+  // Exact discrete opacity is ideal for GIF-derived frame layers: no sampling
+  // or duplicate bitmap payloads, and no approximation between frame boundaries.
+  if (
+    tracks.every(
+      (t) =>
+        t.property === "opacity" &&
+        (index.get(t.objectId)?.get("opacity") ?? [])
+          .slice(0, -1)
+          .every((k) => k.easing === "hold"),
+    )
+  ) {
+    let i = 0;
+    const markup = svgMarkup(frameDocument(d, start)).replace(
+      /<g data-name=[^>]*>/g,
+      (tag) => {
+        const s = objects[i++];
+        const keys = index.get(s.id)?.get("opacity");
+        if (!keys?.length) return tag;
+        const times = [
+          ...new Set([
+            start,
+            ...keys.map((k) => k.time).filter((t) => t > start && t < rangeEnd),
+            rangeEnd,
+          ]),
+        ];
+        const values = times.map((t) =>
+          fmt(interpolated(s, d.tracks, t).opacity),
+        );
+        return (
+          tag +
+          `<animate attributeName="opacity" calcMode="discrete" values="${values.join(";")}" keyTimes="${times.map((t) => fmt(fraction(t))).join(";")}" dur="${fmt(duration)}s" repeatCount="${repeatText}" fill="freeze"/>`
+        );
+      },
+    );
+    if (new TextEncoder().encode(markup).length > MAX_SVG_BYTES)
+      throw Error("Animated SVG exceeds the 32 MiB vector budget.");
+    return { markup, warnings };
+  }
   const geometry = tracks.some((t) => !transformProperties.has(t.property));
   const boundaries = tracks.flatMap((t) => t.keys.map((k) => k.time));
   if (geometry) {
     // A frame-sampled, self-contained SVG preserves all renderable geometry, paints,
     // masks and typography. Discrete display avoids partial blends between layers.
     const times = sampleTimes(d, 300, boundaries, warnings, range);
-    if (loop && times[times.length - 1] === rangeEnd) times.pop();
+    if (infinite && times[times.length - 1] === rangeEnd) times.pop();
     const groups: string[] = [];
     let bytes = 0;
     const encoder = new TextEncoder();
@@ -153,7 +193,7 @@ export function animatedSvg(
       const animation =
         times.length === 1
           ? ""
-          : `<animate attributeName="display" calcMode="discrete" values="${values}" keyTimes="${keyTimes}" dur="${fmt(duration)}s" repeatCount="${loop ? "indefinite" : "1"}" fill="freeze"/>`;
+          : `<animate attributeName="display" calcMode="discrete" values="${values}" keyTimes="${keyTimes}" dur="${fmt(duration)}s" repeatCount="${repeatText}" fill="freeze"/>`;
       const group = `<g data-frame="${i}" display="${i === 0 ? "inline" : "none"}">${animation}${body}</g>`;
       bytes += encoder.encode(group).length;
       if (bytes > MAX_SVG_BYTES)
@@ -207,7 +247,7 @@ export function animatedSvg(
         return `${fmt(fraction(t) * 100)}%{transform:matrix(${motionMatrix(v).map(fmt).join(",")});opacity:${fmt(v.opacity)}}`;
       })
       .join("");
-    css += `@keyframes ${id}{${keys}}.${id}{transform-box:view-box;transform-origin:0 0;animation:${id} ${fmt(duration)}s linear ${loop ? "infinite" : "1 forwards"}}`;
+    css += `@keyframes ${id}{${keys}}.${id}{transform-box:view-box;transform-origin:0 0;animation:${id} ${fmt(duration)}s linear ${infinite ? "infinite" : repeats + " forwards"}}`;
     if (css.length > MAX_SVG_BYTES)
       throw Error("Animated SVG exceeds the 32 MiB vector budget.");
     return '<g class="' + id + '" data-name=';
@@ -324,7 +364,7 @@ export async function exportGif(
     encoder = new GifEncoder(
       Math.max(1, Math.round(board.width)),
       Math.max(1, Math.round(board.height)),
-      loop,
+      effectiveRepeats(d.repeatCount, loop),
     );
   for (let i = 0; i < timing.total; i++) {
     if (signal?.aborted) throw Error("Export cancelled");

@@ -1,3 +1,4 @@
+import { colorEffects } from "./effects";
 import { memo, type ReactNode } from "react";
 import {
   alphaMaskId,
@@ -281,6 +282,12 @@ export const Artwork = memo(function Artwork({ s }: { s: Shape }) {
             height={s.h + padding * 2}
             colorInterpolationFilters="sRGB"
           >
+            {a?.colorEffect && (
+              <feColorMatrix
+                type="matrix"
+                values={colorEffects[a.colorEffect]}
+              />
+            )}
             {a?.blur ? <feGaussianBlur stdDeviation={a.blur / 2} /> : null}
             {shadow && (
               <feDropShadow

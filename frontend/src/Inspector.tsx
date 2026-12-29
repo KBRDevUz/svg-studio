@@ -1,7 +1,10 @@
+import { effectPresets } from "./effects";
 import { outlineMetrics } from "./geometryMetrics";
 import { FontLibrary } from "./FontLibraryPanel";
 import { StudioSelect, StudioColor } from "./StudioControls";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { nodeContours } from "./pathEditing";
+import { parseSvgPath } from "./svgPath";
 import { gradientGeometry } from "./renderStyle";
 import { ChevronDown, Plus, Minus, Diamond } from "lucide-react";
 import {
@@ -171,6 +174,84 @@ function GeometryMeasurements({ s }: { s: Shape }) {
     </div>
   );
 }
+function PathGeometry({ s, patch }: { s: Shape; patch: (s: Shape) => void }) {
+  const [error, setError] = useState("");
+  const info = useMemo(() => {
+    try {
+      const contours = nodeContours(s);
+      return {
+        count: contours.length,
+        anchors: contours.reduce((n, c) => n + c.points.length, 0),
+      };
+    } catch {
+      return null;
+    }
+  }, [s]);
+  return (
+    <>
+      <div className="secondary-text">
+        {info
+          ? `${info.count} contour(s) · ${info.anchors} anchors`
+          : "Geometry exceeds the node editing budget"}
+      </div>
+      {s.d ? (
+        <textarea
+          className="wide"
+          rows={4}
+          aria-label="SVG path data"
+          key={s.d}
+          defaultValue={s.d}
+          onBlur={(e) => {
+            try {
+              const d = e.target.value;
+              if (d === s.d) {
+                setError("");
+                return;
+              }
+              if (!parseSvgPath(d).length)
+                throw Error("A path needs at least two anchors");
+              patch({ ...s, d });
+              setError("");
+            } catch (e2) {
+              setError(String(e2));
+              e.target.value = s.d;
+            }
+          }}
+        />
+      ) : (
+        !s.regions?.length && (
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={s.closed}
+              onChange={(e) => patch({ ...s, closed: e.target.checked })}
+            />{" "}
+            Closed path
+          </label>
+        )
+      )}
+      {!s.regions?.length && (
+        <label>
+          Fill rule{" "}
+          <StudioSelect
+            aria-label="Path fill rule"
+            value={s.evenOdd ? "evenodd" : "nonzero"}
+            onChange={(e) =>
+              patch({ ...s, evenOdd: e.target.value === "evenodd" })
+            }
+          >
+            <option value="nonzero">Non-zero winding</option>
+            <option value="evenodd">Even-odd</option>
+          </StudioSelect>
+        </label>
+      )}
+      <small className="secondary-text">
+        Use Edit nodes to select and adjust individual contours.
+      </small>
+      {error && <span role="alert">{error}</span>}
+    </>
+  );
+}
 export function Inspector({
   s,
   board,
@@ -178,7 +259,6 @@ export function Inspector({
   patch,
   patchBoard,
   keyframe,
-  animationEditing = false,
 }: {
   s: Shape | undefined;
   board: Board;
@@ -343,14 +423,12 @@ export function Inspector({
               label="W"
               value={s.w}
               min={1}
-              disabled={!!s.d && !animationEditing}
               onChange={(w) => patch(resize(s, w, s.h))}
             />
             <Field
               label="H"
               value={s.h}
               min={1}
-              disabled={!!s.d && !animationEditing}
               onChange={(h) => patch(resize(s, s.w, h))}
             />
             <Field
@@ -594,8 +672,38 @@ export function Inspector({
         </Section>
         <Section
           title="Effects & compositing"
-          initialOpen={!!a.shadow || !!a.blur}
+          initialOpen={!!a.shadow || !!a.blur || !!a.colorEffect}
         >
+          <div className="effect-preset-grid">
+            {Object.entries(effectPresets).map(([name, preset]) => (
+              <button
+                className="sub-button"
+                key={name}
+                onClick={() => appearance(preset)}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+          <label className="field-label">
+            Color effect
+            <StudioSelect
+              aria-label="Vector color effect"
+              value={a.colorEffect ?? "none"}
+              onChange={(e) =>
+                appearance({
+                  colorEffect:
+                    e.target.value === "none"
+                      ? undefined
+                      : (e.target.value as Appearance["colorEffect"]),
+                })
+              }
+            >
+              {["none", "grayscale", "sepia", "invert"].map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+            </StudioSelect>
+          </label>
           <label className="field-label">
             Blend mode
             <StudioSelect
@@ -851,36 +959,7 @@ export function Inspector({
         )}
         {s.kind === "path" && (
           <Section title="Path geometry">
-            {s.d ? (
-              <textarea
-                className="wide"
-                rows={4}
-                aria-label="SVG path data"
-                key={s.d}
-                defaultValue={s.d}
-                onBlur={(e) => {
-                  if (
-                    /^[-+\d.eE,\sMmLlHhVvCcSsQqTtAaZz]*$/.test(e.target.value)
-                  )
-                    set({ d: e.target.value });
-                  else e.target.value = s.d;
-                }}
-              />
-            ) : (
-              <>
-                <div className="secondary-text">
-                  {s.points.length} anchor points
-                </div>
-                <label className="check-row">
-                  <input
-                    type="checkbox"
-                    checked={s.closed}
-                    onChange={(e) => set({ closed: e.target.checked })}
-                  />{" "}
-                  Closed path
-                </label>
-              </>
-            )}
+            <PathGeometry key={s.id} s={s} patch={patch} />
           </Section>
         )}
         <Section title="Geometry measurements" initialOpen={false}>

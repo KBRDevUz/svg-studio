@@ -1,4 +1,5 @@
 import { defineConfig } from "vitest/config";
 export default defineConfig({
-  test: { include: ["frontend/src/**/*.test.ts"] },
+  test: { include: ["frontend/src/**/*.test.{ts,tsx}"] },
 });
+

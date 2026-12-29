@@ -3,6 +3,9 @@ test("GPU shader renderer draws editable SVG shapes and reports direct GPU work"
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page.locator("input[type=file]").setInputFiles({
     name: "gpu.svg",
     mimeType: "image/svg+xml",
@@ -13,6 +16,7 @@ test("GPU shader renderer draws editable SVG shapes and reports direct GPU work"
   await page
     .getByRole("button", { name: "Workspace settings", exact: true })
     .click();
+  await page.getByRole("button", { name: "Rendering", exact: true }).click();
   await page.getByLabel("Viewport renderer").selectOption("gpu");
   await page.getByRole("button", { name: "Close Workspace settings" }).click();
   const canvas = page.getByLabel("WebGL2 artwork renderer");
@@ -49,6 +53,9 @@ test("raster studio paints pixels, erases, undoes and saves editable image layer
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page
     .getByRole("button", { name: "Raster Paint Studio", exact: true })
     .click();
@@ -118,6 +125,9 @@ test("GPU mixes bitmap textures and clipped canvas layers without dropping artwo
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   const png = await page.evaluate(() => {
     const c = document.createElement("canvas");
     c.width = c.height = 16;
@@ -138,6 +148,7 @@ test("GPU mixes bitmap textures and clipped canvas layers without dropping artwo
   await page
     .getByRole("button", { name: "Workspace settings", exact: true })
     .click();
+  await page.getByRole("button", { name: "Rendering", exact: true }).click();
   await page.getByLabel("Viewport renderer").selectOption("gpu");
   await page.getByRole("button", { name: "Close Workspace settings" }).click();
   const c = page.getByLabel("WebGL2 artwork renderer");
@@ -176,6 +187,9 @@ test("batch exports all artboards with manifest and SVG/PNG", async ({
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page.getByTitle("Add artboard", { exact: true }).click();
   await page.getByRole("button", { name: "Export", exact: true }).click();
   const dl = page.waitForEvent("download");
@@ -207,6 +221,9 @@ test("large-document recovery falls back to IndexedDB without replacing the orig
     };
   });
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page.locator("input[type=file]").setInputFiles({
     name: "recovery.svg",
     mimeType: "image/svg+xml",
@@ -221,6 +238,9 @@ test("large-document recovery falls back to IndexedDB without replacing the orig
     )
     .toBe("@indexeddb");
   await page.reload();
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await expect(page.getByText("Recovery layer", { exact: true })).toBeVisible();
 });
 
@@ -238,8 +258,12 @@ test("GPU unavailable falls back to an editable Canvas2D viewport", async ({
   });
   await page.goto("/");
   await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
+  await page
     .getByRole("button", { name: "Workspace settings", exact: true })
     .click();
+  await page.getByRole("button", { name: "Rendering", exact: true }).click();
   await page.getByLabel("Viewport renderer").selectOption("gpu");
   await page.getByRole("button", { name: "Close Workspace settings" }).click();
   await expect(
@@ -252,6 +276,9 @@ test("multilayer physical paint survives Apply and reopen", async ({
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page
     .getByRole("button", { name: "Raster Paint Studio", exact: true })
     .click();

@@ -4,6 +4,9 @@ import { unzipSync, strFromU8 } from "fflate";
 async function setup(page: Page) {
   await page.goto("/");
   await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
+  await page
     .locator("input[type=file]")
     .first()
     .setInputFiles({
@@ -41,6 +44,9 @@ test("saved work area survives recovery and exports accurately timed playable We
   await expect(page.locator(".work-area-readout")).toHaveText("0.200–0.800s");
   await expect(page.getByText("Recovery saved", { exact: true })).toBeVisible();
   await page.reload();
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await expect(page.locator(".work-area-readout")).toHaveText("0.200–0.800s");
   await page.getByRole("button", { name: "Export", exact: true }).click();
   await page

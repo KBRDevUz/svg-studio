@@ -6,6 +6,9 @@ test("custom brush picker and select retain real form state and keyboard support
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page.getByRole("button", { name: "Brush (J)", exact: true }).click();
   await expect(page.locator(".brush-list button svg").first()).toBeVisible();
   const tip = page
@@ -52,6 +55,9 @@ test("imported fonts validate, persist and embed only with explicit opt-in", asy
     "DejaVu test font is not installed on this runner",
   );
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page
     .locator("input[type=file]")
     .first()
@@ -134,6 +140,9 @@ test("imported fonts validate, persist and embed only with explicit opt-in", asy
   await expect.poll(async () => await saveSvg()).toContain("@font-face");
   await expect(page.getByText("Recovery saved", { exact: true })).toBeVisible();
   await page.reload();
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page.locator(".layer-name").filter({ hasText: "demo" }).click();
   await expect(page.getByLabel("Font family", { exact: true })).toHaveValue(
     family,
@@ -152,6 +161,9 @@ test("imported fonts validate, persist and embed only with explicit opt-in", asy
   expect(await saveSvg()).not.toContain("@font-face");
   await expect(embed).toBeEnabled();
   await page.reload();
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page.locator(".layer-name").filter({ hasText: "demo" }).click();
   await expect(embed).not.toBeChecked();
 });

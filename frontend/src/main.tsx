@@ -5,6 +5,8 @@ import App from "./App";
 import { loadFonts } from "./fontLibrary";
 import "./style.css";
 import "./studio-ui.css";
+import "./workspace-ui.css";
+import "./advanced-studio.css";
 void loadFonts()
   .catch(console.warn)
   .finally(() => createRoot(document.getElementById("root")!).render(<App />));

@@ -1,9 +1,10 @@
 import { CurveEditor, RetimeEditor } from "./MotionEditors";
-import { studioPrompt } from "./studioDialogs";
+import { studioPrompt, studioConfirm } from "./studioDialogs";
 import { StudioSelect } from "./StudioControls";
 import { useEffect, useState, useRef, type PointerEvent } from "react";
 import {
   Play,
+  X,
   Pause,
   SkipBack,
   Repeat2,
@@ -29,7 +30,22 @@ import {
   clamp,
   uid,
 } from "./model";
-import { snapTime, stepTime, clampAnimatedValue } from "./timelineMath";
+import {
+  editKeyGroup,
+  rippleTimeline,
+  copyKeyGroup,
+  pasteKeyGroup,
+  type KeyClip,
+  type KeyAddress,
+  type KeyGroupAction,
+} from "./timelineOps";
+import {
+  snapTime,
+  stepTime,
+  clampAnimatedValue,
+  playbackSample,
+  effectiveRepeats,
+} from "./timelineMath";
 import { easings, Easing, presets, Bezier } from "./easing";
 type Props = {
   doc: Document;
@@ -38,9 +54,11 @@ type Props = {
   playing: boolean;
   setPlaying: (b: boolean) => void;
   open: boolean;
+  close?: () => void;
   setOpen: (b: boolean) => void;
   loop: boolean;
   setLoop: (b: boolean) => void;
+  setRepeatCount?: (count: number) => void;
   select: (ids: string[]) => void;
   removeKey: (t: Track, time: number) => void;
   setDuration: (seconds: number) => void;
@@ -51,6 +69,9 @@ type Props = {
   setMarkers: (m: NonNullable<Document["markers"]>) => void;
   replaceTracks: (old: Track[], next: Track[]) => void;
   setWorkArea: (range: Document["workArea"]) => void;
+  setTracks?: (tracks: Track[]) => void;
+  setTimingDocument?: (next: Document, original: Document) => boolean;
+  selectedObjects?: string[];
 };
 export function Timeline({
   doc,
@@ -59,9 +80,11 @@ export function Timeline({
   playing,
   setPlaying,
   open,
+  close,
   setOpen,
   loop,
   setLoop,
+  setRepeatCount,
   select,
   removeKey,
   setDuration,
@@ -72,6 +95,9 @@ export function Timeline({
   setMarkers,
   replaceTracks,
   setWorkArea,
+  setTracks,
+  setTimingDocument,
+  selectedObjects = [],
 }: Props) {
   const [zoom, setZoom] = useState(1),
     [chosen, setChosen] = useState<{
@@ -81,6 +107,9 @@ export function Timeline({
     } | null>(null),
     [draft, setDraft] = useState<Keyframe | null>(null),
     [speed, setSpeed] = useState(1),
+    [direction, setDirection] = useState<"forward" | "reverse" | "pingpong">(
+      "forward",
+    ),
     [durationDraft, setDurationDraft] = useState(String(doc.duration)),
     [drag, setDrag] = useState<{
       track: Track;
@@ -89,6 +118,20 @@ export function Timeline({
       startX: number;
     } | null>(null);
   const dragRef = useRef(drag);
+  const [repeatDraft, setRepeatDraft] = useState(String(doc.repeatCount ?? 0));
+  useEffect(
+    () => setRepeatDraft(String(doc.repeatCount ?? 0)),
+    [doc.repeatCount],
+  );
+  const [keyClipboard, setKeyClipboard] = useState<KeyClip>([]);
+  const [multi, setMulti] = useState<KeyAddress[]>([]);
+  const [filter, setFilter] = useState("");
+  const [onlySelected, setOnlySelected] = useState(false);
+  const [batchOffset, setBatchOffset] = useState(1);
+  const [batchError, setBatchError] = useState("");
+  const [rippleFrames, setRippleFrames] = useState(12);
+  const [rippleBusy, setRippleBusy] = useState(false);
+
   const [curveOpen, setCurveOpen] = useState(false),
     [retimeOpen, setRetimeOpen] = useState(false);
   const [focusTrack, setFocusTrack] = useState<{
@@ -97,6 +140,8 @@ export function Timeline({
   } | null>(null);
   useEffect(() => {
     setChosen(null);
+    setMulti([]);
+    setKeyClipboard([]);
     setFocusTrack(null);
     setCurveOpen(false);
     setRetimeOpen(false);
@@ -121,26 +166,31 @@ export function Timeline({
       lastShown = -1;
     const begin = performance.now();
     const initial =
-      clock.current >= rangeEnd || clock.current < rangeStart
-        ? rangeStart
+      clock.current > rangeEnd ||
+      clock.current < rangeStart ||
+      (direction === "reverse"
+        ? clock.current <= rangeStart
+        : clock.current >= rangeEnd)
+        ? direction === "reverse"
+          ? rangeEnd
+          : rangeStart
         : clock.current;
     function frame(now: number) {
-      let t = initial + ((now - begin) / 1000) * speed;
-      if (t >= rangeEnd) {
-        if (loop) t = rangeStart + ((t - rangeStart) % (rangeEnd - rangeStart));
-        else {
-          setTime(rangeEnd);
-          setPlaying(false);
-          return;
-        }
-      }
-      const shown = Math.max(
+      const sample = playbackSample(
+        initial,
+        ((now - begin) / 1000) * speed,
         rangeStart,
-        Math.min(
-          rangeEnd,
-          rangeStart + Math.floor((t - rangeStart) * doc.fps + 1e-8) / doc.fps,
-        ),
+        rangeEnd,
+        doc.fps,
+        direction,
+        effectiveRepeats(doc.repeatCount, loop),
       );
+      const shown = sample.time;
+      if (sample.done) {
+        setTime(shown);
+        setPlaying(false);
+        return;
+      }
       if (shown !== lastShown) {
         setTime(shown);
         lastShown = shown;
@@ -149,14 +199,33 @@ export function Timeline({
     }
     id = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(id);
-  }, [playing, doc.duration, doc.fps, loop, speed, rangeStart, rangeEnd]);
+  }, [
+    playing,
+    doc.duration,
+    doc.fps,
+    doc.repeatCount,
+    loop,
+    speed,
+    direction,
+    rangeStart,
+    rangeEnd,
+  ]);
   useEffect(() => {
     if (currentKey) setDraft({ ...currentKey });
     else setDraft(null);
   }, [currentKey]);
   const objects = activeBoard(doc).objects,
     names = new Map(objects.map((s) => [s.id, s.name])),
-    tracks = doc.tracks.filter((t) => names.has(t.objectId) && t.keys.length),
+    tracks = doc.tracks.filter(
+      (t) =>
+        names.has(t.objectId) &&
+        t.keys.length &&
+        (!onlySelected || selectedObjects.includes(t.objectId)) &&
+        (!filter ||
+          (names.get(t.objectId) + " " + t.property)
+            .toLowerCase()
+            .includes(filter.toLowerCase())),
+    ),
     markers = doc.markers ?? [];
   const focused = tracks.find(
     (t) => focusTrack?.id === t.objectId && focusTrack.property === t.property,
@@ -176,6 +245,144 @@ export function Timeline({
     seek(k.time, true);
     select([t.objectId]);
   }
+  const inGroup = (t: Track, k: Keyframe) =>
+    multi.some(
+      (x) =>
+        x.objectId === t.objectId &&
+        x.property === t.property &&
+        x.time === k.time,
+    );
+  function toggleKey(t: Track, k: Keyframe) {
+    const addr = { objectId: t.objectId, property: t.property, time: k.time };
+    setMulti((old) =>
+      old.some(
+        (x) =>
+          x.objectId === addr.objectId &&
+          x.property === addr.property &&
+          x.time === addr.time,
+      )
+        ? old.filter(
+            (x) =>
+              x.objectId !== addr.objectId ||
+              x.property !== addr.property ||
+              x.time !== addr.time,
+          )
+        : [...old, addr],
+    );
+  }
+  function captureKeys() {
+    const addresses = multi.length
+      ? multi
+      : chosen
+        ? [
+            {
+              objectId: chosen.id,
+              property: chosen.property,
+              time: chosen.time,
+            },
+          ]
+        : [];
+    const clip = copyKeyGroup(doc.tracks, addresses);
+    if (!clip.length) {
+      setBatchError("Select one or more keyframes");
+      return;
+    }
+    setKeyClipboard(clip);
+    setBatchError("");
+  }
+  function pasteKeys(remap: boolean) {
+    if (!setTracks) return;
+    try {
+      const result = pasteKeyGroup(
+        doc.tracks,
+        keyClipboard,
+        objects,
+        time,
+        doc.fps,
+        doc.duration,
+        remap ? selectedObjects : undefined,
+      );
+      setPlaying(false);
+      setTracks(result.tracks);
+      setMulti(result.addresses);
+      setChosen(null);
+      setBatchError("");
+    } catch (e) {
+      setBatchError(String(e));
+    }
+  }
+  function batch(action: KeyGroupAction) {
+    if (!setTracks) return;
+    try {
+      if (multi.some((a) => objects.find((s) => s.id === a.objectId)?.locked))
+        throw Error("Unlock selected layers before changing keyframes");
+      const next = editKeyGroup(
+        doc.tracks,
+        multi,
+        action,
+        batchOffset / doc.fps,
+        doc.fps,
+        doc.duration,
+      );
+      setPlaying(false);
+      setTracks(next);
+      setMulti([]);
+      setChosen(null);
+      setBatchError("");
+    } catch (e) {
+      setBatchError(String(e));
+    }
+  }
+  function keyDestination(t: Track, old: number, next: number) {
+    if (objects.find((s) => s.id === t.objectId)?.locked) {
+      setBatchError("Unlock the layer before changing keyframes.");
+      return false;
+    }
+    if (t.keys.some((k) => k.time !== old && Math.abs(k.time - next) < 1e-8)) {
+      setBatchError(
+        "Another keyframe already occupies this time. Move it first.",
+      );
+      return false;
+    }
+    setBatchError("");
+    return true;
+  }
+  async function ripple(operation: "insert" | "remove") {
+    if (!setTimingDocument || rippleBusy) return;
+    try {
+      if (
+        operation === "insert" &&
+        (!Number.isSafeInteger(rippleFrames) || rippleFrames < 1)
+      )
+        throw Error("Enter a positive number of frames");
+      if (operation === "remove" && !doc.workArea)
+        throw Error("Set a work area first");
+      const at = operation === "insert" ? time : rangeStart;
+      const length =
+        operation === "insert" ? rippleFrames / doc.fps : rangeEnd - rangeStart;
+      const result = rippleTimeline(doc, at, length, operation);
+      setPlaying(false);
+      setRippleBusy(true);
+      if (
+        !(await studioConfirm(
+          operation === "insert"
+            ? `Insert ${length.toFixed(3)}s at the playhead? Keys and markers on all artboards, including locked layers, move together. This can change interpolation and is undoable.`
+            : `Remove the work area (${length.toFixed(3)}s), deleting ${result.removedKeys} keyframes and ${result.removedMarkers} markers on all artboards, including locked layers? Later keys move left. This can change interpolation and is undoable.`,
+        ))
+      )
+        return;
+      if (!setTimingDocument(result.document, doc))
+        throw Error("Document changed. Repeat the time edit.");
+      setMulti([]);
+      setChosen(null);
+      setTime(Math.min(at, result.document.duration));
+      setBatchError("");
+    } catch (e) {
+      setBatchError(String(e));
+    } finally {
+      setRippleBusy(false);
+    }
+  }
   function saveKey() {
     if (!draft || !currentTrack || !currentKey) return;
     const value = clampAnimatedValue(currentTrack.property, draft.value);
@@ -188,6 +395,7 @@ export function Timeline({
           ? currentKey.time
           : snapTime(draft.time, doc.fps, doc.duration),
     };
+    if (!keyDestination(currentTrack, currentKey.time, next.time)) return;
     editKey(currentTrack, currentKey.time, next);
     setChosen({
       id: currentTrack.objectId,
@@ -208,6 +416,7 @@ export function Timeline({
     );
   }
   function moveKey(t: Track, k: Keyframe, nextTime: number) {
+    if (!keyDestination(t, k.time, nextTime)) return;
     editKey(t, k.time, { ...k, time: nextTime });
     setChosen({ id: t.objectId, property: t.property, time: nextTime });
     select([t.objectId]);
@@ -228,9 +437,18 @@ export function Timeline({
   return (
     <section className={"timeline " + (!open ? "collapsed" : "")}>
       <div className="timeline-toolbar">
-        <button className="plain timeline-title" onClick={() => setOpen(!open)}>
+        <button
+          className="plain timeline-title"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
           {open ? <ChevronDown size={15} /> : <ChevronUp size={15} />} Timeline
         </button>
+        {close && (
+          <button title="Close Timeline panel" onClick={close}>
+            <X size={14} />
+          </button>
+        )}
         <span className="timeline-divider" />
         <button title="Go to start" onClick={() => seek(0)}>
           <SkipBack size={15} />
@@ -244,8 +462,13 @@ export function Timeline({
         <button
           title={playing ? "Pause" : "Play"}
           onClick={() => {
-            if (!playing && (time >= rangeEnd || time < rangeStart))
-              setTime(rangeStart);
+            if (
+              !playing &&
+              (time >= rangeEnd ||
+                time < rangeStart ||
+                (direction === "reverse" && time <= rangeStart))
+            )
+              setTime(direction === "reverse" ? rangeEnd : rangeStart);
             setPlaying(!playing);
           }}
         >
@@ -265,6 +488,35 @@ export function Timeline({
         >
           <Repeat2 size={15} />
         </button>
+        {setRepeatCount && (
+          <label>
+            Cycles{" "}
+            <input
+              type="number"
+              aria-label="Animation repeat count"
+              title="0 = infinite, 1 = once, 2+ = total playback cycles"
+              min={0}
+              max={65536}
+              step={1}
+              value={repeatDraft}
+              onChange={(e) => setRepeatDraft(e.target.value)}
+              onBlur={() => {
+                const n = Number(repeatDraft);
+                if (
+                  repeatDraft.trim() &&
+                  Number.isInteger(n) &&
+                  n >= 0 &&
+                  n <= 65536
+                ) {
+                  if (n !== (doc.repeatCount ?? 0)) setRepeatCount(n);
+                } else setRepeatDraft(String(doc.repeatCount ?? 0));
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
+            />
+          </label>
+        )}
         <span className="time-readout">
           {time.toFixed(3)}s · {Math.round(time * doc.fps)}f
         </span>
@@ -312,6 +564,15 @@ export function Timeline({
             ))}
           </StudioSelect>
         </label>
+        <StudioSelect
+          aria-label="Playback direction"
+          value={direction}
+          onChange={(e) => setDirection(e.target.value as typeof direction)}
+        >
+          <option value="forward">Forward</option>
+          <option value="reverse">Reverse</option>
+          <option value="pingpong">Ping-pong</option>
+        </StudioSelect>
         <button
           title="Set work area start"
           aria-label="Set work area start"
@@ -398,7 +659,7 @@ export function Timeline({
             value={doc.fps}
             onChange={(e) => setFps(Number(e.target.value))}
           >
-            {[...new Set([12, 15, 24, 25, 30, 48, 50, 60, 120, doc.fps])]
+            {[...new Set([12, 15, 24, 25, 30, 48, 50, 60, 100, 120, doc.fps])]
               .sort((a, b) => a - b)
               .map((v) => (
                 <option key={v}>{v}</option>
@@ -427,6 +688,131 @@ export function Timeline({
           s
         </label>
       </div>
+      {open && setTracks && (
+        <div className="timeline-batch advanced-toolbar">
+          <input
+            aria-label="Filter animation tracks"
+            placeholder="Filter layers / properties"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+          <button
+            className={onlySelected ? "active" : ""}
+            aria-pressed={onlySelected}
+            onClick={() => setOnlySelected(!onlySelected)}
+          >
+            Selected layers
+          </button>
+          <button
+            onClick={() =>
+              setMulti(
+                tracks.flatMap((t) =>
+                  t.keys.map((k) => ({
+                    objectId: t.objectId,
+                    property: t.property,
+                    time: k.time,
+                  })),
+                ),
+              )
+            }
+          >
+            Select visible keys
+          </button>
+          <button
+            disabled={!doc.workArea}
+            onClick={() =>
+              setMulti(
+                tracks.flatMap((t) =>
+                  t.keys
+                    .filter((k) => k.time >= rangeStart && k.time <= rangeEnd)
+                    .map((k) => ({
+                      objectId: t.objectId,
+                      property: t.property,
+                      time: k.time,
+                    })),
+                ),
+              )
+            }
+          >
+            Select work area keys
+          </button>
+          <button disabled={!multi.length} onClick={() => setMulti([])}>
+            Clear ({multi.length})
+          </button>
+          <label>
+            Offset frames{" "}
+            <input
+              aria-label="Key group offset frames"
+              type="number"
+              step={1}
+              value={batchOffset}
+              onChange={(e) => setBatchOffset(e.target.valueAsNumber || 0)}
+            />
+          </label>
+          <button disabled={!multi.length && !chosen} onClick={captureKeys}>
+            Copy keys
+          </button>
+          <button
+            disabled={!keyClipboard.length}
+            onClick={() => pasteKeys(false)}
+          >
+            Paste at playhead
+          </button>
+          <button
+            disabled={!keyClipboard.length || !selectedObjects.length}
+            onClick={() => pasteKeys(true)}
+          >
+            Paste to selection
+          </button>
+          <button disabled={!multi.length} onClick={() => batch("shift")}>
+            Shift
+          </button>
+          <button disabled={!multi.length} onClick={() => batch("duplicate")}>
+            Duplicate
+          </button>
+          <button disabled={!multi.length} onClick={() => batch("hold")}>
+            Hold
+          </button>
+          <button disabled={!multi.length} onClick={() => batch("linear")}>
+            Linear
+          </button>
+          <button disabled={!multi.length} onClick={() => batch("ease-in-out")}>
+            Ease
+          </button>
+          <button disabled={!multi.length} onClick={() => batch("delete")}>
+            Delete keys
+          </button>
+          {setTimingDocument && (
+            <>
+              <span className="timeline-divider" />
+              <label>
+                Insert frames{" "}
+                <input
+                  aria-label="Insert timeline frames"
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={rippleFrames}
+                  onChange={(e) => setRippleFrames(e.target.valueAsNumber || 0)}
+                />
+              </label>
+              <button
+                disabled={rippleBusy || rippleFrames < 1}
+                onClick={() => void ripple("insert")}
+              >
+                Insert time
+              </button>
+              <button
+                disabled={rippleBusy || !doc.workArea}
+                onClick={() => void ripple("remove")}
+              >
+                Ripple delete work area
+              </button>
+            </>
+          )}
+          {batchError && <span role="alert">{batchError}</span>}
+        </div>
+      )}
       {open && (
         <>
           <div className="timeline-content">
@@ -569,23 +955,40 @@ export function Timeline({
                           chosen.property === t.property &&
                           chosen.time === k.time
                             ? "chosen"
+                            : "") +
+                          (multi.some(
+                            (x) =>
+                              x.objectId === t.objectId &&
+                              x.property === t.property &&
+                              x.time === k.time,
+                          )
+                            ? " multi-chosen"
                             : "")
                         }
                         style={{
                           left:
                             ((drag?.track === t && drag.key === k
                               ? drag.time
-                              : k.time) /
+                              : drag &&
+                                  inGroup(drag.track, drag.key) &&
+                                  inGroup(t, k)
+                                ? clamp(
+                                    k.time + drag.time - drag.key.time,
+                                    0,
+                                    doc.duration,
+                                  )
+                                : k.time) /
                               doc.duration) *
                               100 +
                             "%",
                         }}
                         title={
-                          k.time + "s — click to edit; Alt+click to delete"
+                          k.time +
+                          "s — click to edit; Shift+click multi-select; Alt+click delete"
                         }
                         aria-label={`${t.property} keyframe at ${k.time}s`}
                         onPointerDown={(e) => {
-                          if (e.button !== 0 || e.altKey) return;
+                          if (e.button !== 0 || e.altKey || e.shiftKey) return;
                           e.stopPropagation();
                           e.currentTarget.setPointerCapture(e.pointerId);
                           const next = {
@@ -616,7 +1019,40 @@ export function Timeline({
                           setDrag(null);
                           if (d && d.time !== k.time) {
                             e.preventDefault();
-                            moveKey(t, k, d.time);
+                            if (
+                              setTracks &&
+                              inGroup(t, k) &&
+                              multi.length > 1
+                            ) {
+                              try {
+                                if (
+                                  multi.some(
+                                    (a) =>
+                                      objects.find((s) => s.id === a.objectId)
+                                        ?.locked,
+                                  )
+                                )
+                                  throw Error(
+                                    "Unlock selected layers before moving keyframes",
+                                  );
+                                setTracks(
+                                  editKeyGroup(
+                                    doc.tracks,
+                                    multi,
+                                    "shift",
+                                    d.time - k.time,
+                                    doc.fps,
+                                    doc.duration,
+                                  ),
+                                );
+                                setMulti([]);
+                                setChosen(null);
+                                seek(d.time, true);
+                                setBatchError("");
+                              } catch (e) {
+                                setBatchError(String(e));
+                              }
+                            } else moveKey(t, k, d.time);
                           } else if (d) pick(t, k);
                         }}
                         onPointerCancel={() => {
@@ -624,7 +1060,14 @@ export function Timeline({
                           setDrag(null);
                         }}
                         onClick={(e) => {
-                          if (e.altKey) removeKey(t, k.time);
+                          if (e.shiftKey) {
+                            e.stopPropagation();
+                            toggleKey(t, k);
+                          } else if (
+                            e.altKey &&
+                            keyDestination(t, k.time, k.time)
+                          )
+                            removeKey(t, k.time);
                           else if (e.detail === 0) pick(t, k);
                         }}
                         onKeyDown={(e) => {
@@ -640,9 +1083,10 @@ export function Timeline({
                           ) {
                             e.stopPropagation();
                             e.preventDefault();
-                            if (["Delete", "Backspace"].includes(e.key))
-                              removeKey(t, k.time);
-                            else
+                            if (["Delete", "Backspace"].includes(e.key)) {
+                              if (keyDestination(t, k.time, k.time))
+                                removeKey(t, k.time);
+                            } else
                               moveKey(
                                 t,
                                 k,
@@ -764,6 +1208,7 @@ export function Timeline({
                     ...currentKey,
                     time: snapTime(time, doc.fps, doc.duration),
                   };
+                  if (!keyDestination(currentTrack, -1, next.time)) return;
                   editKey(currentTrack, -1, next);
                   setChosen({
                     id: currentTrack.objectId,
@@ -776,7 +1221,16 @@ export function Timeline({
               </button>
               <button
                 title="Delete keyframe"
-                onClick={() => removeKey(currentTrack, currentKey.time)}
+                onClick={() => {
+                  if (
+                    keyDestination(
+                      currentTrack,
+                      currentKey.time,
+                      currentKey.time,
+                    )
+                  )
+                    removeKey(currentTrack, currentKey.time);
+                }}
               >
                 <Trash2 size={13} />
               </button>
@@ -791,6 +1245,8 @@ export function Timeline({
           property={currentTrack.property}
           close={() => setCurveOpen(false)}
           apply={(key) => {
+            if (!keyDestination(currentTrack, currentKey.time, key.time))
+              return;
             editKey(currentTrack, currentKey.time, key);
             setCurveOpen(false);
           }}
@@ -805,6 +1261,13 @@ export function Timeline({
           time={time}
           close={() => setRetimeOpen(false)}
           apply={(old, next) => {
+            if (
+              old.some((t) => objects.find((s) => s.id === t.objectId)?.locked)
+            ) {
+              setBatchError("Unlock layers before retiming.");
+              setRetimeOpen(false);
+              return;
+            }
             replaceTracks(old, next);
             setChosen(null);
             setRetimeOpen(false);

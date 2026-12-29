@@ -1,3 +1,7 @@
+import { RasterImportStudio } from "./RasterImportStudio";
+import { SvgSourceStudio } from "./SvgSourceStudio";
+import { SvgPasteStudio, defaultPasteSession } from "./SvgPasteStudio";
+import type { PasteSession } from "./SvgPasteStudio";
 import { VideoExportDialog } from "./VideoExportDialog";
 import type { VideoFormat } from "./videoExport";
 import { cloneAnimationTracks, trackSpan } from "./timelineOps";
@@ -5,13 +9,32 @@ import { WindowChrome } from "./WindowChrome";
 import { studioConfirm, studioPrompt } from "./studioDialogs";
 import { studioDialogOpen } from "./studioDialogs";
 import { StudioSelect } from "./StudioControls";
+import { HomeWorkspace } from "./HomeWorkspace";
+import { SettingsPage } from "./SettingsPage";
+import { DockResize } from "./DockResize";
+import { workspaceLayout } from "./workspaceLayout";
+import { themeTokens, themeFor } from "./themes";
 import { attachTextPath } from "./textPath";
 import { applyAlphaMask } from "./alphaMask";
 import { ComponentStudio } from "./ComponentStudio";
 import { reconcileComponents } from "./components";
-import { useState, useEffect, useRef, useCallback } from "react";
+import {
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  lazy,
+  Suspense,
+} from "react";
 import {
   MousePointer2,
+  Sparkles,
+  X,
+  PanelBottomOpen,
+  Minimize2,
+  RotateCcw,
+  GripVertical,
+  LibraryBig,
   MousePointer,
   Hand,
   Square,
@@ -71,7 +94,6 @@ import {
   activeBoard,
   Document,
   Shape,
-  newDocument,
   replaceObjects,
   parseDocument,
   uid,
@@ -90,6 +112,9 @@ import { exportSketch } from "./sketchExport";
 import {
   preferences,
   savePreferences,
+  defaultPreferences,
+  normalizePreferences,
+  documentFromPreferences,
   archiveProject,
   loadRecovery,
   saveRecovery,
@@ -101,7 +126,6 @@ import {
   DialogShell,
   CommandPalette,
   ProjectHub,
-  PreferencesDialog,
   AssetStudio,
 } from "./WorkspaceDialogs";
 import { history, commit, undo, redo } from "./history";
@@ -139,6 +163,7 @@ import { Inspector } from "./Inspector";
 import { Timeline } from "./Timeline";
 import { exampleDocument } from "./example";
 import { download, svgMarkup, exportPng, importSvg } from "./format";
+const IconStudio = lazy(() => import("./IconStudio"));
 const tools = [
   { id: "select", icon: MousePointer2, key: "V" },
   { id: "node", icon: MousePointer, key: "A" },
@@ -161,7 +186,7 @@ function initial(): Document {
     const raw = localStorage.getItem(STORAGE);
     if (raw) return parseDocument(raw);
   } catch {}
-  return newDocument();
+  return documentFromPreferences(preferences());
 }
 function IconButton({
   title,
@@ -191,6 +216,55 @@ function IconButton({
 }
 export default function App() {
   const [prefs, setPrefs] = useState(preferences);
+  const [screen, setScreen] = useState<"home" | "studio" | "settings">(
+    () => prefs.startup,
+  );
+  const [studioEntered, setStudioEntered] = useState(
+    prefs.startup === "studio",
+  );
+  const settingsReturn = useRef<"home" | "studio">("home");
+  const [focusMode, setFocusMode] = useState(false);
+  const [viewport, setViewport] = useState(() => ({
+    w: window.innerWidth,
+    h: window.innerHeight,
+  }));
+  const [dockTab, setDockTab] = useState<"design" | "ai">("design");
+  const [aiMounted, setAiMounted] = useState(false);
+  const patchPrefs = (patch: Partial<Preferences>) =>
+    setPrefs((previous) => normalizePreferences({ ...previous, ...patch }));
+  const {
+    grid,
+    snap,
+    leftVisible: left,
+    rightVisible: right,
+    timeline,
+  } = prefs;
+  const setGrid = (v: boolean) => patchPrefs({ grid: v });
+  const setSnap = (v: boolean) => patchPrefs({ snap: v });
+  const setLeft = (v: boolean) =>
+    patchPrefs({ leftVisible: v, ...(v ? { leftCollapsed: false } : {}) });
+  const setRight = (v: boolean) =>
+    patchPrefs({ rightVisible: v, ...(v ? { rightCollapsed: false } : {}) });
+  const setTimeline = (v: boolean) =>
+    patchPrefs({ timeline: v, ...(v ? { timelineVisible: true } : {}) });
+  const [systemLight, setSystemLight] = useState(
+    () => window.matchMedia("(prefers-color-scheme: light)").matches,
+  );
+  const light = themeFor(prefs.theme, systemLight).mode === "light";
+  useEffect(() => {
+    const onResize = () =>
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const onScheme = (e: MediaQueryListEvent) => setSystemLight(e.matches);
+    window.addEventListener("resize", onResize);
+    mq.addEventListener("change", onScheme);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      mq.removeEventListener("change", onScheme);
+    };
+  }, []);
+  const { leftPx, rightPx, leftMax, rightMax, timelineMax, timelinePx } =
+    workspaceLayout(prefs, viewport.w, viewport.h, focusMode);
   const [recoveryReady, setRecoveryReady] = useState(() => {
     try {
       return localStorage.getItem(STORAGE) !== "@indexeddb";
@@ -201,10 +275,20 @@ export default function App() {
   const [rendererStatus, setRendererStatus] = useState("SVG");
   const [palette, setPalette] = useState(false),
     [hub, setHub] = useState(false),
-    [settings, setSettings] = useState(false),
     [assets, setAssets] = useState(false),
     [about, setAbout] = useState(false);
+  const [iconsOpen, setIconsOpen] = useState(false);
   const [componentsOpen, setComponentsOpen] = useState(false);
+  const [rasterImport, setRasterImport] = useState<{
+    file?: File;
+    layer?: Shape;
+  } | null>(null);
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteSession, setPasteSession] =
+    useState<PasteSession>(defaultPasteSession);
+  const [fileHover, setFileHover] = useState(false);
+  const dragDepth = useRef(0);
   const [rasterPaint, setRasterPaint] = useState<{ layer?: Shape } | null>(
     null,
   );
@@ -219,18 +303,11 @@ export default function App() {
     [tool, setTool] = useState<Tool>("select"),
     [zoom, setZoom] = useState(1),
     [fitSignal, setFitSignal] = useState(0),
-    [grid, setGrid] = useState(prefs.grid),
-    [snap, setSnap] = useState(prefs.snap),
     [query, setQuery] = useState(""),
-    [left, setLeft] = useState(true),
-    [right, setRight] = useState(true),
-    [timeline, setTimeline] = useState(prefs.timeline),
     [time, setTime] = useState(0),
     [playing, setPlaying] = useState(false),
-    [loop, setLoop] = useState(true),
     [preview, setPreview] = useState(false),
     [autoKey, setAutoKey] = useState(false),
-    [light, setLight] = useState(prefs.theme === "light"),
     [menu, setMenu] = useState(""),
     [notice, setNotice] = useState(""),
     [saved, setSaved] = useState(recoveryReady),
@@ -244,7 +321,6 @@ export default function App() {
     ),
     [exporting, setExporting] = useState(false),
     [videoDialog, setVideoDialog] = useState<VideoFormat | null>(null),
-    [aiOpen, setAiOpen] = useState(false),
     [mcpOpen, setMcpOpen] = useState(false),
     [pluginsOpen, setPluginsOpen] = useState(false),
     [aiSession, setAiSession] = useState<AISession>({
@@ -252,6 +328,9 @@ export default function App() {
       current: "",
       messages: [],
     });
+  const loop = (doc.repeatCount ?? 0) !== 1;
+  const setLoop = (value: boolean) =>
+    apply({ ...doc, repeatCount: value ? 0 : 1 });
   const file = useRef<HTMLInputElement>(null),
     noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     primary = b.objects.find((s) => s.id === selected[0]),
@@ -269,31 +348,72 @@ export default function App() {
   const modalOpen =
     palette ||
     hub ||
-    settings ||
     assets ||
+    iconsOpen ||
     about ||
-    aiOpen ||
     mcpOpen ||
     pluginsOpen ||
     !!sketchReport ||
     !!rasterPaint ||
+    !!rasterImport ||
+    sourceOpen ||
+    pasteOpen ||
     componentsOpen ||
     !!videoDialog;
   useEffect(() => {
-    savePreferences({
-      ...prefs,
-      theme: light ? "light" : "dark",
-      grid,
-      snap,
-      timeline,
-    });
-  }, [prefs, light, grid, snap, timeline]);
+    savePreferences(prefs);
+  }, [prefs]);
   function changePrefs(p: Preferences) {
-    setPrefs(p);
-    setLight(p.theme === "light");
-    setGrid(p.grid);
-    setSnap(p.snap);
-    setTimeline(p.timeline);
+    setPrefs(normalizePreferences(p));
+  }
+  function enterStudio() {
+    setScreen("studio");
+    setStudioEntered(true);
+    setMenu("");
+  }
+  function enterHome() {
+    setPlaying(false);
+    setMenu("");
+    setScreen("home");
+  }
+  function openSettings() {
+    settingsReturn.current = screen === "studio" ? "studio" : "home";
+    setPlaying(false);
+    setMenu("");
+    setScreen("settings");
+  }
+  function closeSettings() {
+    setScreen(settingsReturn.current);
+  }
+  function openAI() {
+    enterStudio();
+    setFocusMode(false);
+    setAiMounted(true);
+    setDockTab("ai");
+    setRight(true);
+  }
+  function openDesignDock() {
+    setDockTab("design");
+    setRight(true);
+    setFocusMode(false);
+  }
+  function toggleTheme() {
+    patchPrefs({ theme: light ? "dark" : "light" });
+  }
+  function resetDocks() {
+    patchPrefs({
+      leftWidth: defaultPreferences.leftWidth,
+      rightWidth: defaultPreferences.rightWidth,
+      timelineHeight: defaultPreferences.timelineHeight,
+      leftVisible: true,
+      rightVisible: true,
+      leftCollapsed: false,
+      rightCollapsed: false,
+      toolsVisible: true,
+      timelineVisible: true,
+      timeline: true,
+    });
+    setFocusMode(false);
   }
   function activateTool(t: Tool) {
     setTool(t);
@@ -301,10 +421,10 @@ export default function App() {
     setPreview(false);
     if (t === "brush") {
       setStudio("brush");
-      setRight(true);
+      openDesignDock();
     } else if (t === "eyedropper" || t === "bucket") {
       setStudio("color");
-      setRight(true);
+      openDesignDock();
     } else setStudio("inspector");
   }
   function flash(message: string) {
@@ -363,6 +483,7 @@ export default function App() {
     setRasterPaint(edit ? { layer: primary } : {});
   }
   function openDocument(d: Document) {
+    enterStudio();
     if (doc !== d && doc.boards.some((b) => b.objects.length))
       void archiveProject(doc).catch(() => {});
     setHistory(history(d));
@@ -438,17 +559,34 @@ export default function App() {
           if (live) setSaved(false);
         }
       }
-    }, 500);
+    }, prefs.recoveryDelay);
     return () => {
       live = false;
       clearTimeout(timer);
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [doc, recoveryReady]);
+  }, [doc, recoveryReady, prefs.recoveryDelay]);
   useEffect(() => {
-    document.documentElement.dataset.theme = light ? "light" : "dark";
-  }, [light]);
+    const root = document.documentElement,
+      theme = themeTokens(prefs.theme, systemLight, prefs.accent);
+    root.dataset.theme = theme.mode;
+    root.dataset.themeId = prefs.theme;
+    root.dataset.density = prefs.density;
+    root.dataset.reducedMotion = String(prefs.reducedMotion);
+    Object.entries(theme.variables).forEach(([key, value]) =>
+      root.style.setProperty(key, value),
+    );
+    root.style.setProperty("--ui-font-size", prefs.fontSize + "px");
+    root.style.fontSize = prefs.fontSize + "px";
+  }, [
+    prefs.theme,
+    prefs.accent,
+    prefs.density,
+    prefs.fontSize,
+    prefs.reducedMotion,
+    systemLight,
+  ]);
   async function save() {
     try {
       const data = JSON.stringify(doc, null, 2);
@@ -463,7 +601,71 @@ export default function App() {
       flash(String(e));
     }
   }
+  async function importFiles(files: File[], drop?: { x: number; y: number }) {
+    if (!files.length) return;
+    if (files.length > 30) {
+      flash("Import up to 30 files at a time");
+      return;
+    }
+    if (files.length === 1 && !drop) {
+      void importFile(files[0]);
+      return;
+    }
+    if (!files.every((f) => /\.(svg|png|jpe?g|webp)$/i.test(f.name))) {
+      if (files.length === 1) {
+        void importFile(files[0]);
+        return;
+      }
+      flash(
+        "For multi-file import choose only SVG, PNG, JPG or WebP; open project and GIF files individually.",
+      );
+      return;
+    }
+    const base = doc;
+    try {
+      const next =
+        screen === "studio"
+          ? base
+          : documentFromPreferences(prefs, "Imported artwork");
+      const board = activeBoard(next),
+        added: Shape[] = [];
+      for (const [i, f] of files.entries()) {
+        let layers: Shape[];
+        if (/\.svg$/i.test(f.name)) {
+          if (f.size > 5_000_000) throw Error("SVG exceeds 5 MB");
+          layers = importSvg(await f.text()).document.boards[0].objects;
+        } else layers = [await imageObject(f, board.width, board.height)];
+        if (!layers.length) continue;
+        const minX = Math.min(...layers.map((s) => s.x)),
+          minY = Math.min(...layers.map((s) => s.y)),
+          maxX = Math.max(...layers.map((s) => s.x + s.w)),
+          maxY = Math.max(...layers.map((s) => s.y + s.h));
+        const target = drop ?? { x: board.width / 2, y: board.height / 2 };
+        added.push(
+          ...layers.map((s) => ({
+            ...s,
+            x: s.x + target.x - (minX + maxX) / 2 + i * 18,
+            y: s.y + target.y - (minY + maxY) / 2 + i * 18,
+          })),
+        );
+      }
+      if (latestDoc.current !== base)
+        throw Error("Document changed during import. Please retry.");
+      if (!added.length) throw Error("No editable layers were found.");
+      const result = replaceObjects(next, [...board.objects, ...added]);
+      parseDocument(JSON.stringify(result));
+      if (screen === "studio") apply(result);
+      else openDocument(result);
+      select(added.map((s) => s.id));
+      setPlaying(false);
+      setPreview(false);
+      flash(added.length + " layers imported");
+    } catch (e) {
+      flash("Import failed: " + String(e));
+    }
+  }
   async function importFile(f: File) {
+    const base = doc;
     try {
       if (f.name.toLowerCase().endsWith(".sketch")) {
         if (f.size > 32_000_000) throw Error("Sketch exceeds 32 MB");
@@ -473,10 +675,36 @@ export default function App() {
         setSketchReport(out.report);
         return;
       }
-      if (/\.(png|jpe?g|webp|gif)$/i.test(f.name)) {
-        const s = await imageObject(f, b.width, b.height);
-        objects([...b.objects, s]);
-        select([s.id]);
+      if (/\.gif$/i.test(f.name)) {
+        setRasterImport({ file: f });
+        setPlaying(false);
+        return;
+      }
+      if (/\.(png|jpe?g|webp)$/i.test(f.name)) {
+        if (f.size > 4_000_000) {
+          setRasterImport({ file: f });
+          setPlaying(false);
+          return;
+        }
+        if (screen !== "studio") {
+          const next = documentFromPreferences(
+            prefs,
+            f.name.replace(/\.[^.]+$/, ""),
+          );
+          const board = activeBoard(next);
+          const s = await imageObject(f, board.width, board.height);
+          if (latestDoc.current !== base)
+            throw Error("Document changed during import");
+          board.objects = [s];
+          openDocument(next);
+          select([s.id]);
+        } else {
+          const s = await imageObject(f, b.width, b.height);
+          if (latestDoc.current !== base)
+            throw Error("Document changed during import");
+          objects([...b.objects, s]);
+          select([s.id]);
+        }
         flash("Embedded image added");
         return;
       }
@@ -920,6 +1148,29 @@ export default function App() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (studioDialogOpen()) return;
+      if (screen !== "studio") {
+        if (!modalOpen && screen === "settings" && e.key === "Escape") {
+          e.preventDefault();
+          closeSettings();
+        } else if (
+          !modalOpen &&
+          screen === "home" &&
+          (e.ctrlKey || e.metaKey) &&
+          e.key.toLowerCase() === "o"
+        ) {
+          e.preventDefault();
+          file.current?.click();
+        }
+        return;
+      }
+      if (
+        e.target instanceof Element &&
+        e.target.closest(
+          ".ai-studio-dock,.dock-resizer,.studio-popover,[role=slider]",
+        )
+      )
+        return;
+
       if (
         (e.ctrlKey || e.metaKey) &&
         e.key.toLowerCase() === "k" &&
@@ -990,7 +1241,8 @@ export default function App() {
           setTool("hand");
         }
       } else if (e.key.startsWith("Arrow")) {
-        const delta = e.shiftKey ? 10 : 1;
+        if (!selected.length) return;
+        const delta = e.shiftKey ? prefs.largeNudge : prefs.nudge;
         objects(
           b.objects.map((s) =>
             selected.includes(s.id) && !s.locked
@@ -1040,7 +1292,7 @@ export default function App() {
       window.removeEventListener("keyup", keyup);
       window.removeEventListener("blur", blur);
     };
-  }, [doc, selected, tool, modalOpen]);
+  }, [doc, selected, tool, modalOpen, screen, prefs.nudge, prefs.largeNudge]);
   useEffect(() => {
     if (!menu) return;
     const close = (e: PointerEvent) => {
@@ -1053,9 +1305,11 @@ export default function App() {
   const menus: Record<string, Array<[string, () => void]>> = {
     File: [
       ["New document", newFile],
-      ["Projects", () => setHub(true)],
+      ["Projects", enterHome],
       ["Open / import…", () => file.current?.click()],
       ["Save project", save],
+      ["Import & edit raster…", () => setRasterImport({})],
+      ["Copy SVG markup / source", () => setSourceOpen(true)],
       ["Export SVG", svg],
       ["Export PNG", png],
       ["Export Sketch", sketch],
@@ -1256,21 +1510,56 @@ export default function App() {
       ["New raster paint layer", () => openRaster()],
       ["Edit selected raster layer", () => openRaster(true)],
       [
+        "Crop, remove color & trace image",
+        () => {
+          if (
+            primary?.kind !== "image" ||
+            primary.locked ||
+            primary.component
+          ) {
+            flash("Select an unlocked standalone image layer");
+            return;
+          }
+          setPlaying(false);
+          setPreview(false);
+          setRasterImport({ layer: primary });
+        },
+      ],
+      ["SVG Source & JavaScript", () => setSourceOpen(true)],
+      [
         "Color Studio",
         () => {
           setStudio("color");
-          setRight(true);
+          openDesignDock();
         },
       ],
-      ["Object Inspector", () => setStudio("inspector")],
+      [
+        "Object Inspector",
+        () => {
+          setStudio("inspector");
+          openDesignDock();
+        },
+      ],
+      ["Icon Studio", () => setIconsOpen(true)],
       ["Assets & styles", () => setAssets(true)],
     ],
     View: [
       ["Fit artboard", () => setFitSignal((i) => i + 1)],
       ["Toggle grid", () => setGrid(!grid)],
       ["Toggle snapping", () => setSnap(!snap)],
-      ["Toggle theme", () => setLight(!light)],
-      ["Hide / show timeline", () => setTimeline(!timeline)],
+      ["Toggle theme", toggleTheme],
+      [
+        "Hide / show timeline",
+        () => patchPrefs({ timelineVisible: !prefs.timelineVisible }),
+      ],
+      ["Toggle Layers dock", () => setLeft(!left)],
+      ["Toggle Properties dock", () => setRight(!right)],
+      [
+        "Toggle tool rail",
+        () => patchPrefs({ toolsVisible: !prefs.toolsVisible }),
+      ],
+      ["Focus canvas", () => setFocusMode((v) => !v)],
+      ["Reset workspace layout", resetDocks],
       [
         "Toggle Canvas2D renderer",
         () =>
@@ -1288,7 +1577,7 @@ export default function App() {
         () => setPrefs((p) => ({ ...p, renderer: "webgpu" })),
       ],
       ["SVG renderer", () => setPrefs((p) => ({ ...p, renderer: "svg" }))],
-      ["Workspace settings", () => setSettings(true)],
+      ["Workspace settings", openSettings],
       ["Command palette", () => setPalette(true)],
     ],
     Animation: [
@@ -1307,9 +1596,12 @@ export default function App() {
           ] as Array<[string, () => void]>)
         : []),
     ],
-    AI: [["AI Studio", () => setAiOpen(true)]],
+    AI: [["AI Studio", openAI]],
     MCP: [["MCP connections", () => setMcpOpen(true)]],
-    Plugins: [["Plugin Studio", () => setPluginsOpen(true)]],
+    Plugins: [
+      ["Plugin Studio", () => setPluginsOpen(true)],
+      ["SVG Paste · Web Source Studio", () => setPasteOpen(true)],
+    ],
     Help: [
       [
         "Show keyboard shortcuts",
@@ -1326,677 +1618,1101 @@ export default function App() {
       className="studio"
       style={
         {
-          "--layers-width": prefs.leftWidth + "px",
-          "--inspector-width": prefs.rightWidth + "px",
+          "--layers-width": leftPx + "px",
+          "--inspector-width": rightPx + "px",
+          "--timeline-height": timelinePx + "px",
         } as React.CSSProperties
       }
+      onDragEnter={(e) => {
+        if (!modalOpen && e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          dragDepth.current++;
+          setFileHover(true);
+        }
+      }}
       onDragOver={(e) => {
-        if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          if (!modalOpen) e.dataTransfer.dropEffect = "copy";
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          dragDepth.current = Math.max(0, dragDepth.current - 1);
+          if (!dragDepth.current) setFileHover(false);
+        }
       }}
       onDrop={(e) => {
-        if (e.dataTransfer.files.length) {
-          e.preventDefault();
-          if (!modalOpen) void importFile(e.dataTransfer.files[0]);
+        dragDepth.current = 0;
+        setFileHover(false);
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        if (modalOpen) return;
+        let drop: { x: number; y: number } | undefined;
+        if (
+          screen === "studio" &&
+          e.target instanceof Element &&
+          e.target.closest(".canvas-area")
+        ) {
+          const paper =
+            e.currentTarget.querySelector<SVGRectElement>(".artboard-paper");
+          const matrix = paper?.getScreenCTM();
+          if (matrix)
+            try {
+              const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(
+                matrix.inverse(),
+              );
+              drop = { x: clamp(p.x, 0, b.width), y: clamp(p.y, 0, b.height) };
+            } catch {}
         }
+        void importFiles(Array.from(e.dataTransfer.files), drop);
       }}
     >
       <WindowChrome />
-      <header className="topbar">
-        <button
-          className="brand"
-          title="Projects"
-          aria-label="Projects"
-          onClick={() => setHub(true)}
-        >
-          <img src="./logo.webp" alt="" />
-          <strong>SVG Studio</strong>
-        </button>
-        <nav className="main-menu" aria-label="Application menu">
-          {Object.entries(menus).map(([label, entries]) => (
-            <div className="menu" key={label}>
+      {fileHover && !modalOpen && (
+        <div className="file-drop-indicator" role="status">
+          <Image size={26} /> Drop files to import · SVG, PNG, JPG, WebP, GIF or
+          project
+        </div>
+      )}
+      {screen === "home" && (
+        <HomeWorkspace
+          doc={doc}
+          ready={recoveryReady}
+          saved={saved}
+          prefs={prefs}
+          resume={enterStudio}
+          create={openDocument}
+          open={openDocument}
+          importFile={() => file.current?.click()}
+          settings={openSettings}
+          example={() => openDocument(exampleDocument())}
+        />
+      )}
+      {screen === "settings" && (
+        <SettingsPage
+          prefs={prefs}
+          change={changePrefs}
+          close={closeSettings}
+        />
+      )}
+      {studioEntered && (
+        <div className="studio-workspace" hidden={screen !== "studio"}>
+          <header className="topbar">
+            <button
+              className="brand"
+              title="Projects"
+              aria-label="Projects"
+              onClick={enterHome}
+            >
+              <img src="./logo.webp" alt="" />
+              <strong>SVG Studio</strong>
+            </button>
+            <nav className="main-menu" aria-label="Application menu">
+              {Object.entries(menus).map(([label, entries]) => (
+                <div className="menu" key={label}>
+                  <button
+                    className={
+                      "menu-trigger " + (menu === label ? "active" : "")
+                    }
+                    aria-expanded={menu === label}
+                    onClick={() => setMenu(menu === label ? "" : label)}
+                  >
+                    {label}
+                  </button>
+                  {menu === label && (
+                    <div className="dropdown">
+                      {entries.map(([label, fn]) => (
+                        <button
+                          key={label}
+                          onClick={() => {
+                            setMenu("");
+                            fn();
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </nav>
+            <div className="spacer" />
+            <IconButton
+              title="Command palette (Ctrl+K)"
+              onClick={() => setPalette(true)}
+            >
+              <Search size={17} />
+            </IconButton>
+            <IconButton title="Workspace settings" onClick={openSettings}>
+              <Settings2 size={17} />
+            </IconButton>
+            {pasteSession.editing && (
               <button
-                className={"menu-trigger " + (menu === label ? "active" : "")}
-                aria-expanded={menu === label}
-                onClick={() => setMenu(menu === label ? "" : label)}
+                className="sub-button"
+                onClick={() => setPasteOpen(true)}
+                title="Return to SVG Paste source link"
               >
-                {label}
+                Return to SVG Paste
               </button>
-              {menu === label && (
-                <div className="dropdown">
-                  {entries.map(([label, fn]) => (
+            )}
+            <div className="saved-label">
+              {saved ? <Check size={13} /> : <span className="saving-dot" />}
+              {saved ? "Recovery saved" : "Recovery pending"}
+            </div>
+            <IconButton title="Toggle theme" onClick={toggleTheme}>
+              {light ? <Moon size={17} /> : <Sun size={17} />}
+            </IconButton>
+            <button
+              className="primary-button"
+              onClick={() => {
+                setMenu(menu === "Export" ? "" : "Export");
+              }}
+            >
+              <Download size={15} /> Export <ChevronDown size={13} />
+            </button>
+            {menu === "Export" && (
+              <div className="dropdown export-menu">
+                <button
+                  onClick={() => {
+                    setMenu("");
+                    setSourceOpen(true);
+                  }}
+                >
+                  <Copy size={15} /> Copy SVG markup
+                </button>
+                <button
+                  onClick={() => {
+                    setMenu("");
+                    svg();
+                  }}
+                >
+                  Export SVG
+                </button>
+                <button
+                  onClick={() => {
+                    setMenu("");
+                    png();
+                  }}
+                >
+                  Export PNG
+                </button>
+                <button
+                  disabled={exporting}
+                  onClick={() => {
+                    setMenu("");
+                    void batch("both");
+                  }}
+                >
+                  Export all artboards (ZIP)
+                </button>
+                <button
+                  onClick={() => {
+                    setMenu("");
+                    sketch();
+                  }}
+                >
+                  Export Sketch
+                </button>
+                <button
+                  onClick={() => {
+                    setMenu("");
+                    exportAnimated();
+                  }}
+                >
+                  Export animated SVG
+                </button>
+                <button
+                  onClick={() => {
+                    setMenu("");
+                    void frames();
+                  }}
+                >
+                  Export PNG sequence
+                </button>
+                <button
+                  disabled={exporting}
+                  onClick={() => {
+                    setMenu("");
+                    void frames("gif");
+                  }}
+                >
+                  Export animated GIF
+                </button>
+                <button
+                  disabled={exporting}
+                  onClick={() => {
+                    setMenu("");
+                    openVideo("webm");
+                  }}
+                >
+                  Export WebM video
+                </button>
+                <button
+                  disabled={exporting}
+                  onClick={() => {
+                    setMenu("");
+                    openVideo("mp4");
+                  }}
+                >
+                  Export MP4 video
+                </button>
+                {doc.workArea && (
+                  <>
+                    <div className="menu-caption">Saved work area</div>
                     <button
-                      key={label}
+                      disabled={exporting}
                       onClick={() => {
                         setMenu("");
-                        fn();
+                        void exportAnimated(true);
                       }}
                     >
-                      {label}
+                      Export work area as SVG
                     </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          ))}
-        </nav>
-        <div className="spacer" />
-        <IconButton
-          title="Command palette (Ctrl+K)"
-          onClick={() => setPalette(true)}
-        >
-          <Search size={17} />
-        </IconButton>
-        <IconButton
-          title="Workspace settings"
-          onClick={() => setSettings(true)}
-        >
-          <Settings2 size={17} />
-        </IconButton>
-        <div className="saved-label">
-          {saved ? <Check size={13} /> : <span className="saving-dot" />}
-          {saved ? "Recovery saved" : "Recovery pending"}
-        </div>
-        <IconButton title="Toggle theme" onClick={() => setLight(!light)}>
-          {light ? <Moon size={17} /> : <Sun size={17} />}
-        </IconButton>
-        <button
-          className="primary-button"
-          onClick={() => {
-            setMenu(menu === "Export" ? "" : "Export");
-          }}
-        >
-          <Download size={15} /> Export <ChevronDown size={13} />
-        </button>
-        {menu === "Export" && (
-          <div className="dropdown export-menu">
-            <button
-              onClick={() => {
-                setMenu("");
-                svg();
-              }}
-            >
-              Export SVG
-            </button>
-            <button
-              onClick={() => {
-                setMenu("");
-                png();
-              }}
-            >
-              Export PNG
-            </button>
-            <button
-              disabled={exporting}
-              onClick={() => {
-                setMenu("");
-                void batch("both");
-              }}
-            >
-              Export all artboards (ZIP)
-            </button>
-            <button
-              onClick={() => {
-                setMenu("");
-                sketch();
-              }}
-            >
-              Export Sketch
-            </button>
-            <button
-              onClick={() => {
-                setMenu("");
-                exportAnimated();
-              }}
-            >
-              Export animated SVG
-            </button>
-            <button
-              onClick={() => {
-                setMenu("");
-                void frames();
-              }}
-            >
-              Export PNG sequence
-            </button>
-            <button
-              disabled={exporting}
-              onClick={() => {
-                setMenu("");
-                void frames("gif");
-              }}
-            >
-              Export animated GIF
-            </button>
-            <button
-              disabled={exporting}
-              onClick={() => {
-                setMenu("");
-                openVideo("webm");
-              }}
-            >
-              Export WebM video
-            </button>
-            <button
-              disabled={exporting}
-              onClick={() => {
-                setMenu("");
-                openVideo("mp4");
-              }}
-            >
-              Export MP4 video
-            </button>
-            {doc.workArea && (
-              <>
-                <div className="menu-caption">Saved work area</div>
+                    <button
+                      disabled={exporting}
+                      onClick={() => {
+                        setMenu("");
+                        void frames("png", true);
+                      }}
+                    >
+                      Export work area as PNG sequence
+                    </button>
+                    <button
+                      disabled={exporting}
+                      onClick={() => {
+                        setMenu("");
+                        void frames("gif", true);
+                      }}
+                    >
+                      Export work area as GIF
+                    </button>
+                  </>
+                )}
                 <button
-                  disabled={exporting}
                   onClick={() => {
                     setMenu("");
-                    void exportAnimated(true);
+                    save();
                   }}
                 >
-                  Export work area as SVG
+                  Save native project
                 </button>
-                <button
-                  disabled={exporting}
-                  onClick={() => {
-                    setMenu("");
-                    void frames("png", true);
-                  }}
-                >
-                  Export work area as PNG sequence
-                </button>
-                <button
-                  disabled={exporting}
-                  onClick={() => {
-                    setMenu("");
-                    void frames("gif", true);
-                  }}
-                >
-                  Export work area as GIF
-                </button>
-              </>
+              </div>
             )}
-            <button
-              onClick={() => {
-                setMenu("");
-                save();
-              }}
-            >
-              Save native project
-            </button>
-          </div>
-        )}
-      </header>
-      <div className="contextbar">
-        <div className="document-tab">
-          <FilePlus size={16} />
-          <input
-            aria-label="Document name"
-            value={doc.name}
-            onChange={(e) => apply({ ...doc, name: e.target.value })}
-          />
-        </div>
-        <div className="toolbar-group">
-          <IconButton title="New document" onClick={newFile}>
-            <FilePlus size={16} />
-          </IconButton>
-          <IconButton
-            title="Open project or SVG"
-            onClick={() => file.current?.click()}
-          >
-            <FolderOpen size={17} />
-          </IconButton>
-          <IconButton title="Save project" onClick={save}>
-            <Save size={16} />
-          </IconButton>
-        </div>
-        <div className="toolbar-group">
-          <IconButton
-            title="Undo"
-            onClick={() => setHistory(undo)}
-            disabled={!h.past.length}
-          >
-            <Undo2 size={17} />
-          </IconButton>
-          <IconButton
-            title="Redo"
-            onClick={() => setHistory(redo)}
-            disabled={!h.future.length}
-          >
-            <Redo2 size={17} />
-          </IconButton>
-        </div>
-        <div className="spacer" />
-        <div className="workspace-switch">
-          <button
-            title="Design workspace"
-            className={studio === "inspector" && !timeline ? "active" : ""}
-            onClick={() => {
-              setStudio("inspector");
-              setRight(true);
-              setTimeline(false);
-              setTool("select");
-            }}
-          >
-            <PanelsTopLeft size={14} />
-            <span>Design</span>
-          </button>
-          <button
-            title="Motion workspace"
-            className={studio === "inspector" && timeline ? "active" : ""}
-            onClick={() => {
-              setStudio("inspector");
-              setRight(true);
-              setTimeline(true);
-              setTool("select");
-            }}
-          >
-            <MonitorPlay size={14} />
-            <span>Motion</span>
-          </button>
-          <button
-            title="Paint workspace"
-            className={studio === "brush" ? "active" : ""}
-            onClick={() => {
-              activateTool("brush");
-              setTimeline(false);
-            }}
-          >
-            <Paintbrush size={14} />
-            <span>Paint</span>
-          </button>
-          <button
-            title="Raster Paint Studio"
-            aria-label="Raster Paint Studio"
-            onClick={() =>
-              openRaster(primary?.kind === "image" && !primary.locked)
-            }
-          >
-            <Image size={14} />
-            <span>Raster</span>
-          </button>
-        </div>
-        <span className="active-tool-label">{toolNames[tool]}</span>
-        <div className="toolbar-group">
-          <IconButton
-            title={
-              prefs.renderer !== "svg"
-                ? "Switch to SVG renderer"
-                : "Switch to Canvas2D renderer"
-            }
-            active={prefs.renderer !== "svg"}
-            onClick={() =>
-              setPrefs((p) => ({
-                ...p,
-                renderer: p.renderer !== "svg" ? "svg" : "canvas",
-              }))
-            }
-          >
-            <MonitorPlay size={17} />
-          </IconButton>
-          <IconButton title="Grid" active={grid} onClick={() => setGrid(!grid)}>
-            <Grid3X3 size={16} />
-          </IconButton>
-          <IconButton
-            title="Snap to grid"
-            active={snap}
-            onClick={() => setSnap(!snap)}
-          >
-            <Magnet size={16} />
-          </IconButton>
-          <IconButton
-            title="Preview animation"
-            active={preview}
-            onClick={() => {
-              setPlaying(false);
-              setPreview(!preview);
-            }}
-          >
-            <Eye size={16} />
-          </IconButton>
-        </div>
-        <div className="toolbar-group zoom-group">
-          <IconButton
-            title="Zoom out"
-            onClick={() => setZoom((z) => clamp(z / 1.15, 0.05, 8))}
-          >
-            <Minus size={15} />
-          </IconButton>
-          <button
-            className="zoom-value"
-            title="Fit artboard"
-            onClick={() => setFitSignal((i) => i + 1)}
-          >
-            {Math.round(zoom * 100)}%
-          </button>
-          <IconButton
-            title="Zoom in"
-            onClick={() => setZoom((z) => clamp(z * 1.15, 0.05, 8))}
-          >
-            <Plus size={15} />
-          </IconButton>
-          <IconButton
-            title="Fit artboard"
-            onClick={() => setFitSignal((i) => i + 1)}
-          >
-            <Maximize size={15} />
-          </IconButton>
-        </div>
-      </div>
-      <div className="editor">
-        <div className="toolrail">
-          {tools.map(({ id, icon: Icon, key }, i) => (
-            <div key={id} className={[3, 8].includes(i) ? "tool-gap" : ""}>
+          </header>
+          <div className="contextbar">
+            <IconButton title="Home" onClick={enterHome}>
+              <House size={17} />
+            </IconButton>
+            <div className="document-tab">
+              <FilePlus size={16} />
+              <input
+                aria-label="Document name"
+                value={doc.name}
+                onChange={(e) => apply({ ...doc, name: e.target.value })}
+              />
+            </div>
+            <div className="toolbar-group">
+              <IconButton title="New document" onClick={newFile}>
+                <FilePlus size={16} />
+              </IconButton>
               <IconButton
-                title={toolNames[id] + " (" + key + ")"}
-                active={tool === id}
-                onClick={() => {
-                  setPreview(false);
-                  activateTool(id);
-                }}
+                title="Open project or SVG"
+                onClick={() => file.current?.click()}
               >
-                <Icon size={19} strokeWidth={1.7} />
+                <FolderOpen size={17} />
+              </IconButton>
+              <IconButton title="Save project" onClick={save}>
+                <Save size={16} />
               </IconButton>
             </div>
-          ))}
-          <div className="spacer" />
-          <IconButton
-            title="Show or hide layers"
-            onClick={() => setLeft(!left)}
-          >
-            {left ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
-          </IconButton>
-          <IconButton
-            title="Show or hide inspector"
-            onClick={() => setRight(!right)}
-          >
-            {right ? (
-              <PanelRightClose size={17} />
-            ) : (
-              <PanelRightOpen size={17} />
-            )}
-          </IconButton>
-        </div>
-        {left && (
-          <aside className="layers-panel">
-            <div className="panel-heading">
-              <span>
-                <Layers size={15} /> Layers
-              </span>
-              <button title="Add artboard" onClick={addBoard}>
-                <Plus size={16} />
+            <div className="toolbar-group">
+              <IconButton
+                title="Undo"
+                onClick={() => setHistory(undo)}
+                disabled={!h.past.length}
+              >
+                <Undo2 size={17} />
+              </IconButton>
+              <IconButton
+                title="Redo"
+                onClick={() => setHistory(redo)}
+                disabled={!h.future.length}
+              >
+                <Redo2 size={17} />
+              </IconButton>
+            </div>
+            <div className="spacer" />
+            <div className="workspace-switch">
+              <button
+                title="Design workspace"
+                className={studio === "inspector" && !timeline ? "active" : ""}
+                onClick={() => {
+                  setStudio("inspector");
+                  openDesignDock();
+                  setTimeline(false);
+                  setTool("select");
+                }}
+              >
+                <PanelsTopLeft size={14} />
+                <span>Design</span>
+              </button>
+              <button
+                title="Motion workspace"
+                className={studio === "inspector" && timeline ? "active" : ""}
+                onClick={() => {
+                  setStudio("inspector");
+                  openDesignDock();
+                  setTimeline(true);
+                  setTool("select");
+                }}
+              >
+                <MonitorPlay size={14} />
+                <span>Motion</span>
+              </button>
+              <button
+                title="Paint workspace"
+                className={studio === "brush" ? "active" : ""}
+                onClick={() => {
+                  activateTool("brush");
+                  setTimeline(false);
+                }}
+              >
+                <Paintbrush size={14} />
+                <span>Paint</span>
+              </button>
+              <button
+                title="Raster Paint Studio"
+                aria-label="Raster Paint Studio"
+                onClick={() =>
+                  openRaster(primary?.kind === "image" && !primary.locked)
+                }
+              >
+                <Image size={14} />
+                <span>Raster</span>
               </button>
             </div>
-            <div className="board-select">
-              <span>Artboards</span>
-              <StudioSelect
-                aria-label="Current artboard"
-                value={b.id}
-                onChange={(e) => {
-                  apply({ ...doc, activeBoard: e.target.value });
-                  select([]);
+            <IconButton
+              title="Open AI Studio"
+              active={
+                dockTab === "ai" && right && !prefs.rightCollapsed && !focusMode
+              }
+              onClick={openAI}
+            >
+              <Sparkles size={17} />
+            </IconButton>
+            <span className="active-tool-label">{toolNames[tool]}</span>
+            <div className="toolbar-group">
+              <IconButton
+                title={
+                  prefs.renderer !== "svg"
+                    ? "Switch to SVG renderer"
+                    : "Switch to Canvas2D renderer"
+                }
+                active={prefs.renderer !== "svg"}
+                onClick={() =>
+                  setPrefs((p) => ({
+                    ...p,
+                    renderer: p.renderer !== "svg" ? "svg" : "canvas",
+                  }))
+                }
+              >
+                <MonitorPlay size={17} />
+              </IconButton>
+              <IconButton
+                title="Grid"
+                active={grid}
+                onClick={() => setGrid(!grid)}
+              >
+                <Grid3X3 size={16} />
+              </IconButton>
+              <IconButton
+                title="Snap to grid"
+                active={snap}
+                onClick={() => setSnap(!snap)}
+              >
+                <Magnet size={16} />
+              </IconButton>
+              <IconButton
+                title="Preview animation"
+                active={preview}
+                onClick={() => {
+                  setPlaying(false);
+                  setPreview(!preview);
                 }}
               >
-                {[
-                  ...new Set(doc.boards.map((v) => v.pageName ?? "Page 1")),
-                ].map((name) => (
-                  <optgroup key={name} label={name}>
-                    {doc.boards
-                      .filter((v) => (v.pageName ?? "Page 1") === name)
-                      .map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.name}
-                        </option>
-                      ))}
-                  </optgroup>
-                ))}
-              </StudioSelect>
+                <Eye size={16} />
+              </IconButton>
             </div>
-            <label className="search">
-              <Search size={15} />
-              <input
-                placeholder="Find a layer…"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </label>
-            <div className="layers-list">
-              <div className="layer-group">
-                <ChevronDown size={13} />
-                <Frame size={15} />
-                <span>{b.name}</span>
-                <span className="spacer" />
-                <span className="panel-small">{b.objects.length}</span>
-              </div>
-              <LayerTree
-                objects={b.objects}
-                selected={selected}
-                select={select}
-                apply={objects}
-                query={query}
-              />
-              {!b.objects.length && (
-                <div className="empty-info">
-                  Draw your first shape using the tools on the left.
-                  <button
-                    className="sub-button"
-                    onClick={() => openDocument(exampleDocument())}
+            <div className="toolbar-group zoom-group">
+              <IconButton
+                title="Zoom out"
+                onClick={() =>
+                  setZoom((z) => clamp(z / (1 + prefs.zoomStep / 100), 0.05, 8))
+                }
+              >
+                <Minus size={15} />
+              </IconButton>
+              <button
+                className="zoom-value"
+                title="Fit artboard"
+                onClick={() => setFitSignal((i) => i + 1)}
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <IconButton
+                title="Zoom in"
+                onClick={() =>
+                  setZoom((z) => clamp(z * (1 + prefs.zoomStep / 100), 0.05, 8))
+                }
+              >
+                <Plus size={15} />
+              </IconButton>
+              <IconButton
+                title="Fit artboard"
+                onClick={() => setFitSignal((i) => i + 1)}
+              >
+                <Maximize size={15} />
+              </IconButton>
+            </div>
+          </div>
+          <div
+            className="dock-control-bar"
+            aria-label="Workspace panel controls"
+          >
+            <button
+              title="Toggle tool rail"
+              aria-label="Toggle tool rail"
+              aria-pressed={prefs.toolsVisible && !focusMode}
+              onClick={() => {
+                setFocusMode(false);
+                patchPrefs({ toolsVisible: !prefs.toolsVisible || focusMode });
+              }}
+            >
+              <GripVertical size={15} />
+              <span>Tools</span>
+            </button>
+            <button
+              title="Toggle Layers panel"
+              aria-label="Toggle Layers panel"
+              aria-pressed={left && !focusMode}
+              onClick={() => {
+                setFocusMode(false);
+                setLeft(!left || focusMode);
+              }}
+            >
+              <Layers size={15} />
+              <span>Layers</span>
+            </button>
+            <button
+              title="Toggle Timeline panel"
+              aria-label="Toggle Timeline panel"
+              aria-pressed={prefs.timelineVisible && !focusMode}
+              onClick={() => {
+                setFocusMode(false);
+                patchPrefs({
+                  timelineVisible: !prefs.timelineVisible || focusMode,
+                });
+              }}
+            >
+              <PanelBottomOpen size={15} />
+              <span>Timeline</span>
+            </button>
+            <button
+              title="Toggle Properties panel"
+              aria-label="Toggle Properties panel"
+              aria-pressed={right && !focusMode}
+              onClick={() => {
+                setFocusMode(false);
+                setRight(!right || focusMode);
+              }}
+            >
+              <PanelRightOpen size={15} />
+              <span>Properties</span>
+            </button>
+            <button
+              title="Open AI dock"
+              aria-label="Open AI dock"
+              aria-pressed={
+                dockTab === "ai" && right && !focusMode && !prefs.rightCollapsed
+              }
+              onClick={openAI}
+            >
+              <Sparkles size={15} />
+              <span>AI</span>
+            </button>
+            <div className="spacer" />
+            <button
+              title="Reset dock layout"
+              aria-label="Reset dock layout"
+              onClick={resetDocks}
+            >
+              <RotateCcw size={14} />
+              <span>Reset layout</span>
+            </button>
+            <button
+              title={focusMode ? "Exit canvas focus" : "Focus canvas"}
+              aria-label={focusMode ? "Exit canvas focus" : "Focus canvas"}
+              aria-pressed={focusMode}
+              onClick={() => setFocusMode((v) => !v)}
+            >
+              {focusMode ? <Minimize2 size={15} /> : <Maximize size={15} />}
+              <span>{focusMode ? "Exit focus" : "Focus canvas"}</span>
+            </button>
+          </div>
+          <div className="editor">
+            <div className="toolrail" hidden={!prefs.toolsVisible || focusMode}>
+              {tools.map(({ id, icon: Icon, key }, i) => (
+                <div key={id} className={[3, 8].includes(i) ? "tool-gap" : ""}>
+                  <IconButton
+                    title={toolNames[id] + " (" + key + ")"}
+                    active={tool === id}
+                    onClick={() => {
+                      setPreview(false);
+                      activateTool(id);
+                    }}
                   >
-                    Open editable example
-                  </button>
+                    <Icon size={19} strokeWidth={1.7} />
+                  </IconButton>
                 </div>
-              )}
-            </div>
-            <div className="layer-actions">
+              ))}
               <IconButton
-                title="Duplicate"
-                onClick={duplicate}
-                disabled={!primary || primary.locked}
+                title="Icon Studio"
+                onClick={() => setIconsOpen(true)}
               >
-                <Copy size={15} />
-              </IconButton>
-              <IconButton
-                title="Bring forward"
-                onClick={() => reorder(1)}
-                disabled={!primary || primary.locked}
-              >
-                <MoveUp size={15} />
-              </IconButton>
-              <IconButton
-                title="Send backward"
-                onClick={() => reorder(-1)}
-                disabled={!primary || primary.locked}
-              >
-                <MoveDown size={15} />
+                <LibraryBig size={19} />
               </IconButton>
               <div className="spacer" />
               <IconButton
-                title="Delete selected"
-                onClick={remove}
-                disabled={!selected.length}
+                title="Show or hide layers"
+                onClick={() => setLeft(!left)}
               >
-                <Trash2 size={15} />
+                {left ? (
+                  <PanelLeftClose size={17} />
+                ) : (
+                  <PanelLeftOpen size={17} />
+                )}
+              </IconButton>
+              <IconButton
+                title="Show or hide inspector"
+                onClick={() => setRight(!right)}
+              >
+                {right ? (
+                  <PanelRightClose size={17} />
+                ) : (
+                  <PanelRightOpen size={17} />
+                )}
               </IconButton>
             </div>
-          </aside>
-        )}
-        <div className="center">
-          <Canvas
-            doc={doc}
-            selected={selected}
-            select={select}
-            apply={objects}
-            tool={tool}
-            setTool={setTool}
-            brush={brush}
-            brushColor={brushColor}
-            onSample={(c) =>
-              setBrushColor(fromChannels("RGB", channels(c, "RGB")))
-            }
-            zoom={zoom}
-            setZoom={setZoom}
-            grid={grid}
-            snap={snap}
-            time={time}
-            preview={preview || playing}
-            fitSignal={fitSignal}
-            renderer={prefs.renderer}
-            onRendererStatus={setRendererStatus}
-          />
-          <Timeline
-            doc={doc}
-            time={time}
-            setTime={(v) => {
-              setTime(v);
-              setPreview(true);
-            }}
-            playing={playing}
-            setPlaying={(v) => {
-              setPlaying(v);
-              if (v) setPreview(true);
-            }}
-            open={timeline}
-            setOpen={setTimeline}
-            loop={loop}
-            setLoop={setLoop}
-            autoKey={autoKey}
-            setAutoKey={(v) => {
-              setAutoKey(v);
-              if (v) {
-                setPlaying(false);
-                setPreview(true);
+            <div
+              className={
+                "left-dock " + (prefs.leftCollapsed ? "dock-collapsed" : "")
               }
-            }}
-            select={select}
-            removeKey={(t, k) =>
-              apply({
-                ...doc,
-                tracks: doc.tracks
-                  .map((x) =>
-                    x === t
-                      ? { ...x, keys: x.keys.filter((v) => v.time !== k) }
-                      : x,
-                  )
-                  .filter((t) => t.keys.length),
-              })
-            }
-            setDuration={changeDuration}
-            setFps={(fps) => {
-              setPlaying(false);
-              apply({ ...doc, fps });
-            }}
-            editKey={(t, old, key) =>
-              apply(updateKey(doc, t.objectId, t.property, old, key))
-            }
-            setMarkers={(markers) => apply({ ...doc, markers })}
-            setWorkArea={(workArea) => apply({ ...doc, workArea })}
-            replaceTracks={(old, next) => {
-              const replacement = new Map(old.map((t, i) => [t, next[i]]));
-              apply({
-                ...doc,
-                tracks: doc.tracks.map((t) => replacement.get(t) ?? t),
-              });
-            }}
-          />
-        </div>
-        {right &&
-          (studio === "brush" ? (
-            <BrushStudio
-              config={brush}
-              setConfig={setBrush}
-              color={brushColor}
-              setColor={setBrushColor}
-              notice={flash}
-              close={() => setStudio("inspector")}
-              applyStroke={
-                primary?.brush && !primary.locked
-                  ? () => patch(regenerateBrush(primary, brush))
-                  : undefined
-              }
-            />
-          ) : studio === "color" ? (
-            <ColorStudio
-              doc={doc}
-              color={brushColor}
-              setColor={setBrushColor}
-              objects={b.objects}
-              apply={(color, target) => {
-                if (!selected.length) {
-                  flash("Select objects first");
-                  return;
+              hidden={!left || focusMode}
+            >
+              {prefs.leftCollapsed && (
+                <button
+                  className="dock-restore"
+                  title="Expand Layers panel"
+                  aria-label="Expand Layers panel"
+                  onClick={() => patchPrefs({ leftCollapsed: false })}
+                >
+                  <PanelLeftOpen size={17} />
+                  <span>Layers</span>
+                </button>
+              )}
+              <aside className="layers-panel" hidden={prefs.leftCollapsed}>
+                <div className="panel-heading">
+                  <span>
+                    <Layers size={15} /> Layers
+                  </span>
+                  <div className="dock-heading-actions">
+                    <button title="Add artboard" onClick={addBoard}>
+                      <Plus size={16} />
+                    </button>
+                    <button
+                      title="Collapse Layers panel"
+                      onClick={() => patchPrefs({ leftCollapsed: true })}
+                    >
+                      <PanelLeftClose size={16} />
+                    </button>
+                    <button
+                      title="Close Layers panel"
+                      onClick={() => setLeft(false)}
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                </div>
+                <div className="board-select">
+                  <span>Artboards</span>
+                  <StudioSelect
+                    aria-label="Current artboard"
+                    value={b.id}
+                    onChange={(e) => {
+                      apply({ ...doc, activeBoard: e.target.value });
+                      select([]);
+                    }}
+                  >
+                    {[
+                      ...new Set(doc.boards.map((v) => v.pageName ?? "Page 1")),
+                    ].map((name) => (
+                      <optgroup key={name} label={name}>
+                        {doc.boards
+                          .filter((v) => (v.pageName ?? "Page 1") === name)
+                          .map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.name}
+                            </option>
+                          ))}
+                      </optgroup>
+                    ))}
+                  </StudioSelect>
+                </div>
+                <label className="search">
+                  <Search size={15} />
+                  <input
+                    placeholder="Find a layer…"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                </label>
+                <div className="layers-list">
+                  <div className="layer-group">
+                    <ChevronDown size={13} />
+                    <Frame size={15} />
+                    <span>{b.name}</span>
+                    <span className="spacer" />
+                    <span className="panel-small">{b.objects.length}</span>
+                  </div>
+                  <LayerTree
+                    objects={b.objects}
+                    selected={selected}
+                    select={select}
+                    apply={objects}
+                    query={query}
+                  />
+                  {!b.objects.length && (
+                    <div className="empty-info">
+                      Draw your first shape using the tools on the left.
+                      <button
+                        className="sub-button"
+                        onClick={() => openDocument(exampleDocument())}
+                      >
+                        Open editable example
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="layer-actions">
+                  <IconButton
+                    title="Duplicate"
+                    onClick={duplicate}
+                    disabled={!primary || primary.locked}
+                  >
+                    <Copy size={15} />
+                  </IconButton>
+                  <IconButton
+                    title="Bring forward"
+                    onClick={() => reorder(1)}
+                    disabled={!primary || primary.locked}
+                  >
+                    <MoveUp size={15} />
+                  </IconButton>
+                  <IconButton
+                    title="Send backward"
+                    onClick={() => reorder(-1)}
+                    disabled={!primary || primary.locked}
+                  >
+                    <MoveDown size={15} />
+                  </IconButton>
+                  <div className="spacer" />
+                  <IconButton
+                    title="Delete selected"
+                    onClick={remove}
+                    disabled={!selected.length}
+                  >
+                    <Trash2 size={15} />
+                  </IconButton>
+                </div>
+              </aside>
+            </div>
+            {left && !focusMode && !prefs.leftCollapsed && (
+              <DockResize
+                axis="x"
+                side={1}
+                label="Resize Layers panel"
+                value={leftPx}
+                min={160}
+                max={leftMax}
+                reset={defaultPreferences.leftWidth}
+                onChange={(v) => patchPrefs({ leftWidth: v })}
+              />
+            )}
+            <div className="center">
+              <Canvas
+                doc={doc}
+                selected={selected}
+                select={select}
+                apply={objects}
+                tool={tool}
+                setTool={setTool}
+                brush={brush}
+                brushColor={brushColor}
+                onSample={(c) =>
+                  setBrushColor(fromChannels("RGB", channels(c, "RGB")))
                 }
-                objects(
-                  b.objects.map((s) =>
-                    selected.includes(s.id) && !s.locked
-                      ? target === "fill"
-                        ? { ...s, fill: { kind: "solid", color } }
-                        : { ...s, stroke: color }
-                      : s,
-                  ),
-                );
-              }}
-              replace={(old, next) =>
-                objects(replaceColor(b.objects, old, next))
+                zoom={zoom}
+                setZoom={setZoom}
+                grid={grid}
+                snap={snap}
+                gridSize={prefs.gridSize}
+                zoomStep={prefs.zoomStep}
+                wheelZoom={prefs.wheelZoom}
+                autoFitResize={prefs.autoFitResize}
+                workspaceDots={prefs.workspaceDots}
+                time={time}
+                preview={preview || playing}
+                fitSignal={fitSignal}
+                renderer={prefs.renderer}
+                onRendererStatus={setRendererStatus}
+              />
+              {prefs.timelineVisible && !focusMode && timeline && (
+                <DockResize
+                  axis="y"
+                  side={-1}
+                  label="Resize Timeline panel"
+                  value={timelinePx}
+                  min={150}
+                  max={timelineMax}
+                  reset={defaultPreferences.timelineHeight}
+                  onChange={(v) => patchPrefs({ timelineHeight: v })}
+                />
+              )}
+              <div
+                className="timeline-dock"
+                hidden={!prefs.timelineVisible || focusMode}
+              >
+                <Timeline
+                  close={() => {
+                    patchPrefs({ timelineVisible: false });
+                  }}
+                  doc={doc}
+                  time={time}
+                  setTime={(v) => {
+                    setTime(v);
+                    setPreview(true);
+                  }}
+                  playing={playing}
+                  setPlaying={(v) => {
+                    setPlaying(v);
+                    if (v) setPreview(true);
+                  }}
+                  open={timeline}
+                  setOpen={setTimeline}
+                  loop={loop}
+                  setLoop={setLoop}
+                  setRepeatCount={(repeatCount) => {
+                    setPlaying(false);
+                    apply({ ...doc, repeatCount });
+                  }}
+                  autoKey={autoKey}
+                  setAutoKey={(v) => {
+                    setAutoKey(v);
+                    if (v) {
+                      setPlaying(false);
+                      setPreview(true);
+                    }
+                  }}
+                  select={select}
+                  selectedObjects={selected}
+                  setTimingDocument={(next, original) => {
+                    if (latestDoc.current !== original) return false;
+                    try {
+                      apply(parseDocument(JSON.stringify(next)));
+                      return true;
+                    } catch (e) {
+                      flash(String(e));
+                      return false;
+                    }
+                  }}
+                  setTracks={(tracks) => {
+                    try {
+                      const next = parseDocument(
+                        JSON.stringify({ ...doc, tracks }),
+                      );
+                      apply(next);
+                    } catch (e) {
+                      flash(String(e));
+                    }
+                  }}
+                  removeKey={(t, k) =>
+                    apply({
+                      ...doc,
+                      tracks: doc.tracks
+                        .map((x) =>
+                          x === t
+                            ? { ...x, keys: x.keys.filter((v) => v.time !== k) }
+                            : x,
+                        )
+                        .filter((t) => t.keys.length),
+                    })
+                  }
+                  setDuration={changeDuration}
+                  setFps={(fps) => {
+                    setPlaying(false);
+                    apply({ ...doc, fps });
+                  }}
+                  editKey={(t, old, key) =>
+                    apply(updateKey(doc, t.objectId, t.property, old, key))
+                  }
+                  setMarkers={(markers) => apply({ ...doc, markers })}
+                  setWorkArea={(workArea) => apply({ ...doc, workArea })}
+                  replaceTracks={(old, next) => {
+                    const replacement = new Map(
+                      old.map((t, i) => [t, next[i]]),
+                    );
+                    apply({
+                      ...doc,
+                      tracks: doc.tracks.map((t) => replacement.get(t) ?? t),
+                    });
+                  }}
+                />
+              </div>
+            </div>
+            {right && !focusMode && !prefs.rightCollapsed && (
+              <DockResize
+                axis="x"
+                side={-1}
+                label="Resize Properties panel"
+                value={rightPx}
+                min={230}
+                max={rightMax}
+                reset={defaultPreferences.rightWidth}
+                onChange={(v) => patchPrefs({ rightWidth: v })}
+              />
+            )}
+            <div
+              className={
+                "right-dock " + (prefs.rightCollapsed ? "dock-collapsed" : "")
               }
-              eyedrop={() => activateTool("eyedropper")}
-              bucket={() => activateTool("bucket")}
-              close={() => setStudio("inspector")}
-              notify={flash}
-            />
-          ) : (
-            <Inspector
-              s={inspected}
-              board={b}
-              count={selected.length}
-              patch={patch}
-              patchBoard={patchBoard}
-              keyframe={addKey}
-              animationEditing={preview && autoKey}
-            />
-          ))}
-      </div>
-      <footer className="statusbar">
-        <span>
-          <span className="status-dot" />{" "}
-          {preview
-            ? autoKey
-              ? "Auto-key • Inspector records animated values"
-              : "Animation preview — toggle eye to edit"
-            : "Ready"}
-        </span>
-        <span>
-          {selected.length
-            ? selected.length + " selected"
-            : b.objects.length + " objects"}
-        </span>
-        <div className="spacer" />
-        <span>
-          {b.width} × {b.height} px
-        </span>
-        <span>
-          {rendererStatus} · {doc.fps} fps
-        </span>
-        {exporting && exportAbort.current && (
-          <button
-            className="sub-button"
-            onClick={() => exportAbort.current?.abort()}
-          >
-            Cancel export
-          </button>
-        )}
-        <span>0.1.0 · Development</span>
-      </footer>
+              hidden={!right || focusMode}
+            >
+              {prefs.rightCollapsed && (
+                <button
+                  className="dock-restore"
+                  title="Expand Properties panel"
+                  aria-label="Expand Properties panel"
+                  onClick={() => patchPrefs({ rightCollapsed: false })}
+                >
+                  <PanelRightOpen size={17} />
+                  <span>{dockTab === "ai" ? "AI" : "Properties"}</span>
+                </button>
+              )}
+              <div className="dock-content" hidden={prefs.rightCollapsed}>
+                <div className="dock-tabbar">
+                  <button
+                    aria-pressed={dockTab === "design"}
+                    onClick={() => setDockTab("design")}
+                  >
+                    <Settings2 size={15} /> Properties
+                  </button>
+                  <button aria-pressed={dockTab === "ai"} onClick={openAI}>
+                    <Sparkles size={15} /> AI
+                  </button>
+                  <div className="spacer" />
+                  <button
+                    title="Collapse Properties panel"
+                    onClick={() => patchPrefs({ rightCollapsed: true })}
+                  >
+                    <PanelRightClose size={16} />
+                  </button>
+                  <button
+                    title="Close Properties panel"
+                    onClick={() => setRight(false)}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+                <div className="design-dock-body" hidden={dockTab !== "design"}>
+                  {studio === "brush" ? (
+                    <BrushStudio
+                      config={brush}
+                      setConfig={setBrush}
+                      color={brushColor}
+                      setColor={setBrushColor}
+                      notice={flash}
+                      close={() => setStudio("inspector")}
+                      applyStroke={
+                        primary?.brush && !primary.locked
+                          ? () => patch(regenerateBrush(primary, brush))
+                          : undefined
+                      }
+                    />
+                  ) : studio === "color" ? (
+                    <ColorStudio
+                      doc={doc}
+                      color={brushColor}
+                      setColor={setBrushColor}
+                      objects={b.objects}
+                      apply={(color, target) => {
+                        if (!selected.length) {
+                          flash("Select objects first");
+                          return;
+                        }
+                        objects(
+                          b.objects.map((s) =>
+                            selected.includes(s.id) && !s.locked
+                              ? target === "fill"
+                                ? { ...s, fill: { kind: "solid", color } }
+                                : { ...s, stroke: color }
+                              : s,
+                          ),
+                        );
+                      }}
+                      replace={(old, next) =>
+                        objects(replaceColor(b.objects, old, next))
+                      }
+                      eyedrop={() => activateTool("eyedropper")}
+                      bucket={() => activateTool("bucket")}
+                      close={() => setStudio("inspector")}
+                      notify={flash}
+                    />
+                  ) : (
+                    <Inspector
+                      s={inspected}
+                      board={b}
+                      count={selected.length}
+                      patch={patch}
+                      patchBoard={patchBoard}
+                      keyframe={addKey}
+                      animationEditing={preview && autoKey}
+                    />
+                  )}
+                </div>
+                {aiMounted && (
+                  <div className="ai-dock-content" hidden={dockTab !== "ai"}>
+                    <AIStudio
+                      doc={doc}
+                      selected={selected}
+                      apply={(d) => {
+                        setPlaying(false);
+                        setPreview(false);
+                        apply(d);
+                      }}
+                      session={aiSession}
+                      setSession={setAiSession}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+          <footer className="statusbar">
+            <span>
+              <span className="status-dot" />{" "}
+              {preview
+                ? autoKey
+                  ? "Auto-key • Inspector records animated values"
+                  : "Animation preview — toggle eye to edit"
+                : "Ready"}
+            </span>
+            <span>
+              {selected.length
+                ? selected.length + " selected"
+                : b.objects.length + " objects"}
+            </span>
+            <div className="spacer" />
+            <span>
+              {b.width} × {b.height} px
+            </span>
+            <span>
+              {rendererStatus} · {doc.fps} fps
+            </span>
+            {exporting && exportAbort.current && (
+              <button
+                className="sub-button"
+                onClick={() => exportAbort.current?.abort()}
+              >
+                Cancel export
+              </button>
+            )}
+            <span>0.1.0 · Development</span>
+          </footer>
+        </div>
+      )}
       <input
         ref={file}
         type="file"
         accept=".svgstudio,.svg,.json,.sketch,.png,.jpg,.jpeg,.webp,.gif"
         hidden
+        multiple
         onChange={(e) => {
-          if (e.target.files?.[0]) void importFile(e.target.files[0]);
+          if (e.target.files?.length)
+            void importFiles(Array.from(e.target.files));
           e.target.value = "";
         }}
       />
+      {rasterImport && (
+        <RasterImportStudio
+          file={rasterImport.file}
+          layer={rasterImport.layer}
+          width={screen === "studio" ? b.width : prefs.defaultWidth}
+          height={screen === "studio" ? b.height : prefs.defaultHeight}
+          close={() => setRasterImport(null)}
+          add={(layers) => {
+            const next =
+              screen === "studio"
+                ? doc
+                : documentFromPreferences(prefs, "Imported artwork");
+            const target = activeBoard(next);
+            const objects = rasterImport.layer
+              ? target.objects.flatMap((s) =>
+                  s.id === rasterImport.layer!.id ? layers : [s],
+                )
+              : [...target.objects, ...layers];
+            const result = replaceObjects(next, objects);
+            parseDocument(JSON.stringify(result));
+            if (screen === "studio") apply(result);
+            else openDocument(result);
+            select(layers.map((s) => s.id));
+            setRasterImport(null);
+            setPreview(false);
+            setPlaying(false);
+            flash(layers.length + " imported layers");
+          }}
+          openAnimation={(d) => {
+            openDocument(d);
+            setTimeline(true);
+            setPreview(true);
+            setRasterImport(null);
+            flash("GIF converted to editable timeline");
+          }}
+        />
+      )}
+      {sourceOpen && (
+        <SvgSourceStudio
+          doc={doc}
+          time={time}
+          selected={selected}
+          loop={loop}
+          close={() => setSourceOpen(false)}
+          apply={apply}
+        />
+      )}
+      {pasteOpen && (
+        <SvgPasteStudio
+          session={pasteSession}
+          change={setPasteSession}
+          doc={doc}
+          edit={(d) => {
+            openDocument(d);
+            setPasteOpen(false);
+          }}
+          close={() => setPasteOpen(false)}
+        />
+      )}
       {videoDialog && (
         <VideoExportDialog
           doc={doc}
@@ -2014,20 +2730,14 @@ export default function App() {
           doc={doc}
           selected={selected}
           apply={apply}
+          openSvgPaste={() => {
+            setPluginsOpen(false);
+            setPasteOpen(true);
+          }}
           close={() => setPluginsOpen(false)}
         />
       )}
       {mcpOpen && <McpStudio close={() => setMcpOpen(false)} />}
-      {aiOpen && (
-        <AIStudio
-          doc={doc}
-          selected={selected}
-          apply={apply}
-          close={() => setAiOpen(false)}
-          session={aiSession}
-          setSession={setAiSession}
-        />
-      )}
       {palette && (
         <CommandPalette
           actions={[
@@ -2045,24 +2755,43 @@ export default function App() {
       )}
       {hub && (
         <ProjectHub
+          prefs={prefs}
           close={() => setHub(false)}
           open={openDocument}
           create={openDocument}
           importFile={() => file.current?.click()}
         />
       )}
-      {settings && (
-        <PreferencesDialog
-          prefs={{
-            ...prefs,
-            theme: light ? "light" : "dark",
-            grid,
-            snap,
-            timeline,
-          }}
-          change={changePrefs}
-          close={() => setSettings(false)}
-        />
+      {iconsOpen && (
+        <Suspense
+          fallback={
+            <DialogShell
+              title="Icon Studio"
+              icon={<LibraryBig size={18} />}
+              close={() => setIconsOpen(false)}
+            >
+              <p role="status" className="icon-loading">
+                Loading offline icon catalog…
+              </p>
+            </DialogShell>
+          }
+        >
+          <IconStudio
+            width={b.width}
+            height={b.height}
+            count={b.objects.length}
+            close={() => setIconsOpen(false)}
+            insert={(layers) => {
+              setPlaying(false);
+              setPreview(false);
+              setAutoKey(false);
+              objects([...b.objects, ...layers]);
+              select(layers.map((l) => l.id));
+              activateTool("select");
+              flash("Editable icon geometry inserted");
+            }}
+          />
+        </Suspense>
       )}
       {assets && (
         <AssetStudio

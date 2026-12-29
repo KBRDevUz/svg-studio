@@ -29,6 +29,18 @@ SVG Studio KBRDevUz tomonidan yuritiladigan Rust, React, TypeScript va Tauri 2 a
 - AI Studio: 15 provayder konfiguratsiyasi, model ro‘yxati, streaming, 34 prompt, o‘zgarishlarni tasdiqlash yoki rad etish.
 - MCP HTTP client va Rust stdio snapshot server; xavfsiz izolyatsiyalangan WASM plugin muhiti.
 
+## Professional workspace
+
+Ilova odatda **Home** ekranidan boshlanadi: joriy hujjatni davom ettirish, yangi loyiha yaratish, 12 ta artboard shabloni, fayl ochish va lokal loyihalar tarixini qidirish/saralash mumkin.
+
+Studio ichida Layers, Properties/AI va Timeline mustaqil dock panellariga ega. Divider’ni sudrab yoki klaviatura bilan o‘lchamni o‘zgartiring; panelni yig‘ing, butunlay yoping yoki doim ko‘rinadigan boshqaruv qatoridan tiklang. **Focus canvas** chalg‘ituvchi panellarni vaqtincha yashiradi. AI endi alohida modal emas; Properties yonidagi tab orqali artboard bilan birga ishlaydi.
+
+Settings alohida sahifa: 12 ta tema, tizim temasi, custom accent, UI zichligi, shrift o‘lchami, startup, panel o‘lchamlari, grid/nudge/zoom, renderer, yangi hujjat standartlari, recovery intervali va JSON sozlamalar import/eksporti. [Workspace qo‘llanmasi](docs/workspace.md). Bu bosqich uchun yangi build va reliz qilinmagan.
+
+## Icon Studio — oflayn ikona kutubxonasi
+
+**Studio → Icon Studio** menyusidan 1 544 ta Lucide vektor ikonani oching. Nom yoki toifa bo‘yicha qidiring, sevimlilarga saqlang, rang, o‘lcham, chiziq qalinligi, uchlari, burchaklari va oraliqni sozlang. Bir vaqtda 100 tagacha ikonani artboardga alohida tahrirlanadigan Bézier guruhlari sifatida qo‘shing. SVG va ZIP + sprite eksportida litsenziya izohlari ham saqlanadi. [Qo‘llanma](docs/icon-studio.md).
+
 ## Ishga tushirish
 
 Node.js 22+ va npm:
@@ -69,7 +81,7 @@ RGB matrix ICC/ICM profillari va rang gamutini tekshiruvchi artboard soft-proof,
 
 ## Windows va sifat nazorati
 
-Windows NSIS setup.exe va o‘rnatuvchi yaratadigan uninstall.exe brendlangan custom sahifalardan foydalanadi. MSI uchun grafiklar brendlangan; OS xavfsizlik va Windows Installer tizim oynalari native qoladi. Ma’lumotlarni o‘chirish faqat alohida tasdiq bilan. Linux va macOS paketlari CI orqali yig‘iladi.
+Windows NSIS setup.exe va o‘rnatuvchi yaratadigan uninstall.exe brendlangan custom sahifalardan foydalanadi. MSI uchun grafiklar brendlangan; OS xavfsizlik va Windows Installer tizim oynalari native qoladi. Ma’lumotlarni o‘chirish faqat alohida tasdiq bilan. Linux va macOS paketlari CI orqali yig‘iladi. Yangi ishlab chiqish buildlarida Windows setup.exe va MSI ichiga WebView2 oflayn o‘rnatuvchisi qo‘shiladi; CI har bir paketning hajmini kamida 100 MB bo‘lishini tekshiradi. Bu v0.1.0 reliziga taalluqli emas.
 
 ```sh
 npm run check
@@ -81,3 +93,10 @@ cargo test --locked -p svgstudio-document-model -p svgstudio-mcp -p svgstudio-ge
 ```
 
 [GitHub Actions](https://github.com/KBRDevUz/svg-studio/actions) har bir commit bo‘yicha real natijani ko‘rsatadi. Avtomatik paketlash va Windows silent install/uninstall testi interaktiv installer dizayni, real GPU driver yoki Windows H.264 kodlashni to‘liq sertifikatlamaydi. [0.1.0 sinov relizi](https://github.com/KBRDevUz/svg-studio/releases/tag/v0.1.0), [release izohlari](docs/release-0.1.0.md) va [release gate](docs/roadmap.md)ga qarang.
+
+### Kengaytirilgan import va animatsiya (development)
+Fayllar va qatlamlarni drag-and-drop qilish, raster crop/rangni o‘chirish, vektor trace, GIF kadrlarini tahrirlanadigan SVG animatsiyaga aylantirish, SVG kodini nusxalash, SVG Paste veb-kod muharriri, SVG JavaScript manbasi, effekt presetlari va ko‘p keyframe bilan ishlash qo‘shildi. Batafsil: [Advanced workflows](docs/advanced-workflows.md). JavaScript ilovada bajarilmaydi; interaktiv eksport alohida tasdiqlanadi.
+
+**Takomillashtirish:** adaptiv rang palitrasi, aniq va silliq konturlar, bekor qilinadigan trace preview, GIF takrorlanish soni, timeline keyframe clipboard, kod draftlari va lokal CSS preview qo‘shildi.
+
+**Aniq tahrirlash:** teshikli compound path konturlari, anchor va Bézier handle tahriri, SVG Paste uchun qo‘lda saqlanadigan mahalliy recovery, hamda barcha artboard va markerlarni qamrab oluvchi Insert time / Ripple delete amallari qo‘shildi. Recovery faylga yozish huquqlarini saqlamaydi; asl fayl qayta tanlanganda uning original mazmuni tekshiriladi. [Qo‘shimcha ish jarayonlari](docs/advanced-workflows.md).

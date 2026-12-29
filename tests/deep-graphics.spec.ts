@@ -3,6 +3,9 @@ test("alpha gradient and bitmap masks render actual pixels in SVG and Canvas2D a
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   const result = await page.evaluate(async () => {
     const model = await import("/src/model.ts"),
       fmt = await import("/src/format.ts"),
@@ -127,14 +130,15 @@ test("Color Studio proof previews active artwork without changing the document",
 }) => {
   await page.goto("/");
   await page
-    .locator("input[type=file]")
-    .setInputFiles({
-      name: "proof.svg",
-      mimeType: "image/svg+xml",
-      buffer: Buffer.from(
-        '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120"><rect width="200" height="120" fill="#22cc66"/></svg>',
-      ),
-    });
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
+  await page.locator("input[type=file]").setInputFiles({
+    name: "proof.svg",
+    mimeType: "image/svg+xml",
+    buffer: Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120"><rect width="200" height="120" fill="#22cc66"/></svg>',
+    ),
+  });
   await page.getByRole("button", { name: "Studio", exact: true }).click();
   await page.getByRole("button", { name: "Color Studio", exact: true }).click();
   await page.getByLabel("Proof color profile").selectOption("p3");
@@ -163,6 +167,9 @@ test("software WebGPU renders a large scene over repeated pan frames", async () 
   try {
     const page = await browser.newPage();
     await page.goto("http://127.0.0.1:1420");
+    await page
+      .getByRole("button", { name: "Continue editing", exact: true })
+      .click();
     const result = await page.evaluate(async () => {
       const { shape, solid } = await import("/src/model.ts"),
         { SceneIndex } = await import("/src/renderCanvas.ts"),

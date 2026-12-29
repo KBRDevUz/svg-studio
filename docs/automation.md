@@ -36,3 +36,7 @@ See [the example plugin](../plugins/example-rectangle/README.md) for the current
 ## Verification and failure recovery
 
 Use synthetic, non-confidential artwork to test a configured provider. If a service rejects CORS, check the service's permitted origins and endpoint configuration; do not disable browser security. If provider/model availability changes, select another configured model or stop the request. Do not publish API tokens or raw sensitive audit logs. An MCP snapshot does not automatically follow saved edits; restart with the updated file. Plugin failure, timeout or rejected proposal leaves the document unchanged. Native MCP schema/operation tests and browser plugin proposal tests cover local behavior; live third-party service availability is not certified.
+
+## Docked AI workspace (development)
+
+Open AI Studio from the AI menu, workspace panel bar, or the Properties dock. The chat, prompt library and provider settings are tabs instead of a blocking modal. Closing or collapsing the dock does not discard the draft, provider session, proposal, or in-flight request. Stop is explicit; the user still confirms outbound requests and reviews document changes. A proposal becomes stale after a document revision, including a revision during a deletion confirmation; stale changes cannot be applied. Credentials remain session-only and are excluded from workspace preference import/export.

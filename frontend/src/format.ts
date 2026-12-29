@@ -1,3 +1,4 @@
+import { colorEffects, type ColorEffect } from "./effects";
 import { fontCss, isStudioFontCss } from "./fontLibrary";
 import { scaledTextPath, normalizeTextPath, textPathId } from "./textPath";
 import { alphaMaskMarkup, wrapAlphaMarkup } from "./alphaMask";
@@ -276,6 +277,7 @@ export function svgMarkup(
                     ...s.appearance,
                     blur: undefined,
                     shadow: undefined,
+                    colorEffect: undefined,
                   },
                 }
               : s,
@@ -286,7 +288,10 @@ export function svgMarkup(
           " >" +
           wrapAlphaMarkup(
             s,
-            s.alphaMasks?.length && (s.appearance?.blur || s.appearance?.shadow)
+            s.alphaMasks?.length &&
+              (s.appearance?.blur ||
+                s.appearance?.shadow ||
+                s.appearance?.colorEffect)
               ? `<g filter="url(#effect-${s.id.replace(/[^a-zA-Z0-9_-]/g, "_")})">${inner}</g>`
               : inner,
           ) +
@@ -480,7 +485,18 @@ export function importSvg(raw: string): {
         if (!id || filters.has(id)) throw Error("Invalid filter ID");
         const opts: Appearance = {};
         for (const effect of Array.from(g.children)) {
-          if (effect.localName === "feGaussianBlur") {
+          if (effect.localName === "feColorMatrix") {
+            allowed(effect, ["type", "values"]);
+            const value = (effect.getAttribute("values") ?? "")
+              .trim()
+              .replace(/\s+/g, " ");
+            const key = (Object.keys(colorEffects) as ColorEffect[]).find(
+              (k) => colorEffects[k] === value,
+            );
+            if (!key || effect.getAttribute("type") !== "matrix")
+              throw Error("Unsupported color matrix");
+            opts.colorEffect = key;
+          } else if (effect.localName === "feGaussianBlur") {
             allowed(effect, ["stdDeviation"]);
             opts.blur = n(effect, "stdDeviation") * 2;
           } else if (effect.localName === "feDropShadow") {

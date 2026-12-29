@@ -7,7 +7,6 @@ import {
   FilePlus,
   Clock,
   Trash2,
-  Settings2,
   X,
   Command,
   Boxes,
@@ -27,7 +26,7 @@ import {
 } from "./model";
 import {
   type Preferences,
-  defaultPreferences,
+  documentFromPreferences,
   recentProjects,
   removeProject,
   library,
@@ -196,119 +195,6 @@ export function CommandPalette({
     </DialogShell>
   );
 }
-export function PreferencesDialog({
-  prefs,
-  change,
-  close,
-}: {
-  prefs: Preferences;
-  change: (p: Preferences) => void;
-  close: () => void;
-}) {
-  const set = (p: Partial<Preferences>) => change({ ...prefs, ...p });
-  return (
-    <DialogShell
-      title="Workspace settings"
-      icon={<Settings2 size={18} />}
-      close={close}
-    >
-      <div className="settings-content">
-        <h3>Appearance</h3>
-        <div className="settings-row">
-          <div>
-            <b>Theme</b>
-            <small>Editor chrome and panels</small>
-          </div>
-          <StudioSelect
-            aria-label="Workspace theme"
-            value={prefs.theme}
-            onChange={(e) =>
-              set({ theme: e.target.value as Preferences["theme"] })
-            }
-          >
-            <option value="dark">Graphite dark</option>
-            <option value="light">Light</option>
-          </StudioSelect>
-        </div>
-        <div className="settings-row">
-          <div>
-            <b>Viewport renderer</b>
-            <small>
-              SVG for precise markup; Canvas2D for batched drawing; WebGL2 for
-              shader-based geometry; WebGPU for WGSL vector rendering with
-              automatic CPU fallback.
-            </small>
-          </div>
-          <StudioSelect
-            aria-label="Viewport renderer"
-            value={prefs.renderer}
-            onChange={(e) =>
-              set({ renderer: e.target.value as Preferences["renderer"] })
-            }
-          >
-            <option value="svg">SVG</option>
-            <option value="canvas">Canvas2D</option>
-            <option value="gpu">GPU · WebGL2</option>
-            <option value="webgpu">GPU · WebGPU</option>
-          </StudioSelect>
-        </div>
-        <h3>Layout</h3>
-        <div className="settings-row">
-          <b>Layers width</b>
-          <input
-            type="range"
-            aria-label="Layers width"
-            min={160}
-            max={380}
-            value={prefs.leftWidth}
-            onChange={(e) => set({ leftWidth: e.target.valueAsNumber })}
-          />
-          <span>{prefs.leftWidth}px</span>
-        </div>
-        <div className="settings-row">
-          <b>Inspector width</b>
-          <input
-            type="range"
-            aria-label="Inspector width"
-            min={220}
-            max={430}
-            value={prefs.rightWidth}
-            onChange={(e) => set({ rightWidth: e.target.valueAsNumber })}
-          />
-          <span>{prefs.rightWidth}px</span>
-        </div>
-        <h3>Editing</h3>
-        {(["grid", "snap", "timeline"] as const).map((k) => (
-          <label className="settings-row" key={k}>
-            <b>
-              {k === "grid"
-                ? "Artboard grid"
-                : k === "snap"
-                  ? "Snap to grid"
-                  : "Timeline visible"}
-            </b>
-            <input
-              type="checkbox"
-              checked={prefs[k]}
-              onChange={(e) => set({ [k]: e.target.checked })}
-            />
-          </label>
-        ))}
-      </div>
-      <footer>
-        <button
-          className="sub-button"
-          onClick={() => change({ ...defaultPreferences })}
-        >
-          Reset defaults
-        </button>
-        <button className="primary-button" onClick={close}>
-          Done
-        </button>
-      </footer>
-    </DialogShell>
-  );
-}
 const presets = [
   ["Blank canvas", 960, 640],
   ["Desktop UI", 1440, 900],
@@ -318,11 +204,13 @@ const presets = [
   ["A4 portrait", 794, 1123],
 ] as const;
 export function ProjectHub({
+  prefs,
   close,
   open,
   create,
   importFile,
 }: {
+  prefs: Preferences;
   close: () => void;
   open: (d: Document) => void;
   create: (d: Document) => void;
@@ -333,8 +221,8 @@ export function ProjectHub({
     ),
     [error, setError] = useState(""),
     [name, setName] = useState("Untitled design"),
-    [w, setW] = useState(960),
-    [h, setH] = useState(640);
+    [w, setW] = useState(prefs.defaultWidth),
+    [h, setH] = useState(prefs.defaultHeight);
   const refresh = () =>
     recentProjects()
       .then(setList)
@@ -425,11 +313,7 @@ export function ProjectHub({
             <button
               className="primary-button"
               onClick={() => {
-                const d = newDocument();
-                d.name = name.trim() || "Untitled design";
-                d.boards[0].width = w;
-                d.boards[0].height = h;
-                create(d);
+                create(documentFromPreferences(prefs, name, w, h));
                 close();
               }}
             >

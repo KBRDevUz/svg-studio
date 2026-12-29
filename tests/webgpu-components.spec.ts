@@ -22,6 +22,9 @@ test("WebGPU renders analytic vectors and ordered raster layers using a software
       if (msg.type() === "error") errors.push(msg.text());
     });
     await page.goto("http://127.0.0.1:1420");
+    await page
+      .getByRole("button", { name: "Continue editing", exact: true })
+      .click();
     const bitmap = await page.evaluate(() => {
       const c = document.createElement("canvas");
       c.width = c.height = 16;
@@ -44,6 +47,7 @@ test("WebGPU renders analytic vectors and ordered raster layers using a software
     await page
       .getByRole("button", { name: "Workspace settings", exact: true })
       .click();
+    await page.getByRole("button", { name: "Rendering", exact: true }).click();
     await page.getByLabel("Viewport renderer").selectOption("webgpu");
     await page
       .getByRole("button", { name: "Close Workspace settings" })
@@ -107,8 +111,12 @@ test("WebGPU absence preserves Canvas2D editor", async ({ page }) => {
   );
   await page.goto("/");
   await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
+  await page
     .getByRole("button", { name: "Workspace settings", exact: true })
     .click();
+  await page.getByRole("button", { name: "Rendering", exact: true }).click();
   await page.getByLabel("Viewport renderer").selectOption("webgpu");
   await page.getByRole("button", { name: "Close Workspace settings" }).click();
   await expect(
@@ -120,6 +128,9 @@ test("Live Components studio creates and inserts linked artwork", async ({
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page.locator("input[type=file]").setInputFiles({
     name: "component.svg",
     mimeType: "image/svg+xml",

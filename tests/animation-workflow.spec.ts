@@ -7,6 +7,9 @@ test("auto-key, frame-zero preview, drag, keyboard movement and duration safety"
 }) => {
   await page.goto("/");
   await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
+  await page
     .locator("input[type=file]")
     .first()
     .setInputFiles({
@@ -71,6 +74,9 @@ test("geometry SVG animates in Chromium and PNG ZIP includes frame metadata", as
   context,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page
     .locator("input[type=file]")
     .first()

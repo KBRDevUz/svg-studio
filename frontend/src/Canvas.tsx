@@ -19,6 +19,7 @@ import {
   clamp,
 } from "./model";
 import { Artwork } from "./Artwork";
+import { StudioSelect } from "./StudioControls";
 import { shapeTransform } from "./renderStyle";
 import { SceneIndex, hitShape, renderViewport } from "./renderCanvas";
 import { GpuRenderer, type RendererStatus } from "./renderGpu";
@@ -30,11 +31,10 @@ import { makeBrushStroke } from "./brush";
 import {
   parametric,
   type ParametricKind,
-  insertNode,
-  removeNode,
-  smoothNodes,
-  cornerNode,
-  splitPath,
+  editContour,
+  editPathAnchor,
+  nodeContours,
+  type AnchorOperation,
 } from "./pathEditing";
 import type { BrushConfig, BrushSample } from "./brushTypes";
 export type Tool =
@@ -95,6 +95,7 @@ type Drag = {
   id?: string;
   ids?: string[];
   index?: number;
+  contour?: number;
   points?: Point[];
   samples?: BrushSample[];
   seed?: number;
@@ -111,6 +112,11 @@ type Props = {
   setZoom: (z: number) => void;
   grid: boolean;
   snap: boolean;
+  gridSize?: number;
+  zoomStep?: number;
+  wheelZoom?: boolean;
+  autoFitResize?: boolean;
+  workspaceDots?: boolean;
   time: number;
   preview: boolean;
   fitSignal: number;
@@ -131,6 +137,11 @@ export function Canvas({
   setZoom,
   grid,
   snap,
+  gridSize = 10,
+  zoomStep = 15,
+  wheelZoom = false,
+  autoFitResize = true,
+  workspaceDots = true,
   time,
   preview,
   fitSignal,
@@ -155,8 +166,16 @@ export function Canvas({
     [pan, setPan] = useState<Point>({ x: 0, y: 0 }),
     [draft, setDraft] = useState<Shape[] | null>(null),
     [pen, setPen] = useState<Point[]>([]),
-    [size, setSize] = useState({ w: 800, h: 500 }),
-    [anchor, setAnchor] = useState<{ id: string; index: number } | null>(null),
+    [size, setSize] = useState({ w: 0, h: 0 }),
+    [anchor, setAnchor] = useState<{
+      id: string;
+      index: number;
+      contour: number;
+    } | null>(null),
+    [contourChoice, setContourChoice] = useState<{
+      id: string;
+      index: number;
+    } | null>(null),
     [measurement, setMeasurement] = useState<{ a: Point; b: Point } | null>(
       null,
     ),
@@ -166,13 +185,23 @@ export function Canvas({
     draftRef = useRef<Shape[] | null>(null);
   useEffect(() => {
     const el = space.current!;
-    const observer = new ResizeObserver(() =>
-      setSize({ w: el.clientWidth, h: el.clientHeight }),
-    );
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth > 0 && el.clientHeight > 0)
+        setSize((old) =>
+          old.w === el.clientWidth && old.h === el.clientHeight
+            ? old
+            : { w: el.clientWidth, h: el.clientHeight },
+        );
+    });
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+  const lastFit = useRef<string | null>(null);
   useEffect(() => {
+    if (!size.w || !size.h) return;
+    const key = JSON.stringify([fitSignal, b.id, b.width, b.height]);
+    if (!autoFitResize && lastFit.current === key) return;
+    lastFit.current = key;
     setPan({ x: 0, y: 0 });
     setZoom(
       clamp(
@@ -181,7 +210,7 @@ export function Canvas({
         4,
       ),
     );
-  }, [fitSignal, b.id, size.w, size.h, b.width, b.height]);
+  }, [fitSignal, b.id, size.w, size.h, b.width, b.height, autoFitResize]);
   useEffect(() => {
     setPen([]);
     setAnchor(null);
@@ -198,7 +227,7 @@ export function Canvas({
     };
   }
   const round = (v: number) =>
-    snap ? Math.round(v / 10) * 10 : Math.round(v * 10) / 10;
+    snap ? Math.round(v / gridSize) * gridSize : Math.round(v * 10) / 10;
   const update = (objects: Shape[]) => {
     draftRef.current = objects;
     setDraft(objects);
@@ -209,6 +238,7 @@ export function Canvas({
     mode?: "resize" | "node" | "handle",
     index?: number,
     handle?: "in" | "out",
+    contour = 0,
   ) {
     if (preview || (e.button !== 0 && e.button !== 1)) return;
     e.stopPropagation();
@@ -285,7 +315,7 @@ export function Canvas({
               : [s.id];
       select(ids);
       if (mode === "node" || mode === "handle")
-        setAnchor({ id: s.id, index: index! });
+        setAnchor({ id: s.id, index: index!, contour });
       else setAnchor(null);
       if (!ids.includes(s.id)) return;
       capture();
@@ -297,6 +327,7 @@ export function Canvas({
         ids,
         index,
         handle,
+        contour,
       };
       return;
     }
@@ -376,31 +407,43 @@ export function Canvas({
         );
       return;
     }
-    if (g.kind === "handle") {
-      update(
-        g.original.map((s) =>
-          s.id === g.id
-            ? {
-                ...s,
-                points: s.points.map((v, i) =>
-                  i === g.index
-                    ? g.handle === "in"
-                      ? {
-                          ...v,
-                          inX: round(localPoint(s, p).x - v.x),
-                          inY: round(localPoint(s, p).y - v.y),
-                        }
-                      : {
-                          ...v,
-                          outX: round(localPoint(s, p).x - v.x),
-                          outY: round(localPoint(s, p).y - v.y),
-                        }
-                    : v,
-                ),
-              }
-            : s,
-        ),
-      );
+    if (g.kind === "handle" || g.kind === "node") {
+      try {
+        const next = g.original.map((s) => {
+          if (s.id !== g.id) return s;
+          const local = localPoint(s, p),
+            initial = localPoint(s, g.start);
+          return editContour(s, g.contour ?? 0, (editable) => ({
+            ...editable,
+            points: editable.points.map((v, i) =>
+              i !== g.index
+                ? v
+                : g.kind === "node"
+                  ? {
+                      ...v,
+                      x: round(v.x + local.x - initial.x),
+                      y: round(v.y + local.y - initial.y),
+                    }
+                  : g.handle === "in"
+                    ? {
+                        ...v,
+                        inX: round(local.x - v.x),
+                        inY: round(local.y - v.y),
+                      }
+                    : {
+                        ...v,
+                        outX: round(local.x - v.x),
+                        outY: round(local.y - v.y),
+                      },
+            ),
+          }));
+        });
+        update(next);
+        setNodeMessage("");
+      } catch (e) {
+        // Keep the last valid preview; never commit malformed geometry.
+        setNodeMessage(String(e));
+      }
       return;
     }
     if (g.kind === "pan") {
@@ -435,31 +478,6 @@ export function Canvas({
                   round(s.h + localPoint(s, p).y - localPoint(s, g.start).y),
                 ),
               )
-            : s,
-        ),
-      );
-      return;
-    }
-    if (g.kind === "node") {
-      update(
-        g.original.map((s) =>
-          s.id === g.id
-            ? {
-                ...s,
-                points: s.points.map((v, i) =>
-                  i === g.index
-                    ? {
-                        ...v,
-                        x: round(
-                          v.x + localPoint(s, p).x - localPoint(s, g.start).x,
-                        ),
-                        y: round(
-                          v.y + localPoint(s, p).y - localPoint(s, g.start).y,
-                        ),
-                      }
-                    : v,
-                ),
-              }
             : s,
         ),
       );
@@ -578,6 +596,46 @@ export function Canvas({
     return () => window.removeEventListener("keydown", f);
   }, [pen, tool, b.objects]);
   const objects = draft ?? b.objects;
+  const nodeShape =
+    tool === "node" && !preview && selected.length === 1
+      ? objects.find(
+          (s) =>
+            s.id === selected[0] && !s.hidden && !s.locked && s.kind === "path",
+        )
+      : undefined;
+  const contours = useMemo(() => {
+    try {
+      return nodeShape ? nodeContours(nodeShape) : [];
+    } catch {
+      return [];
+    }
+  }, [nodeShape]);
+  const contourIndex = Math.min(
+    contours.length - 1,
+    Math.max(
+      0,
+      contourChoice && contourChoice.id === nodeShape?.id
+        ? contourChoice.index
+        : 0,
+    ),
+  );
+  const activeContour = contours[contourIndex];
+  // Contours can individually contain thousands of anchors; show a bounded window.
+  const [nodePage, setNodePage] = useState(0);
+  const nodePageSize = 500;
+  const page = Math.min(
+    nodePage,
+    Math.max(
+      0,
+      Math.ceil((activeContour?.points.length ?? 0) / nodePageSize) - 1,
+    ),
+  );
+  useEffect(() => {
+    setNodePage(0);
+    setAnchor(null);
+    setNodeMessage("");
+  }, [nodeShape?.id, contourIndex, b.id]);
+
   const draw = useMemo(
     () =>
       preview ? objects.map((s) => interpolated(s, doc.tracks, time)) : objects,
@@ -640,7 +698,7 @@ export function Canvas({
       return;
     }
     const id = requestAnimationFrame(() => {
-      const view = { width: size.w, height: size.h, zoom, pan, grid };
+      const view = { width: size.w, height: size.h, zoom, pan, grid, gridSize };
       const ready = () => setImageRevision((v) => v + 1);
       if (renderer === "webgpu" && webGpu.current && webGpuReady && !gpuError) {
         try {
@@ -683,6 +741,7 @@ export function Canvas({
     zoom,
     pan,
     grid,
+    gridSize,
     imageRevision,
     gpuError,
     gpuRetry,
@@ -691,7 +750,11 @@ export function Canvas({
 
   return (
     <div
-      className={"canvas-area " + (renderer !== "svg" ? "canvas2d-mode" : "")}
+      className={
+        "canvas-area " +
+        (renderer !== "svg" ? "canvas2d-mode" : "") +
+        (workspaceDots ? " workspace-dots" : "")
+      }
       ref={space}
     >
       {renderer === "gpu" && (
@@ -780,40 +843,32 @@ export function Canvas({
         }}
         onDoubleClick={() => tool === "pen" && finishPen()}
         onWheel={(e) => {
-          if (e.ctrlKey || e.metaKey)
-            setZoom(clamp(zoom * (e.deltaY < 0 ? 1.1 : 0.9), 0.05, 8));
-          else setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
+          const mod = e.ctrlKey || e.metaKey;
+          if (wheelZoom !== mod) {
+            if (e.deltaY === 0) return;
+            const factor = 1 + zoomStep / 100;
+            setZoom(
+              clamp(zoom * (e.deltaY < 0 ? factor : 1 / factor), 0.05, 8),
+            );
+          } else setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
         }}
       >
         <defs>
           <pattern
-            id="workspace-grid"
-            width={20}
-            height={20}
-            patternUnits="userSpaceOnUse"
-          >
-            <circle cx="1" cy="1" r=".7" fill="var(--grid-dot)" />
-          </pattern>
-          <pattern
             id="board-grid"
-            width="10"
-            height="10"
+            width={gridSize}
+            height={gridSize}
             patternUnits="userSpaceOnUse"
           >
             <path
-              d="M10 0H0V10"
+              d={`M${gridSize} 0H0V${gridSize}`}
               stroke="#dadbe5"
               strokeWidth=".45"
               fill="none"
             />
           </pattern>
         </defs>
-        <rect
-          width="100%"
-          height="100%"
-          fill={renderer !== "svg" ? "none" : "url(#workspace-grid)"}
-          pointerEvents="none"
-        />
+        <rect width="100%" height="100%" fill="none" pointerEvents="none" />
         <g
           transform={`translate(${size.w / 2 + pan.x} ${size.h / 2 + pan.y}) scale(${zoom}) translate(${-b.width / 2} ${-b.height / 2})`}
         >
@@ -834,7 +889,7 @@ export function Canvas({
             opacity={b.backgroundOpacity ?? 1}
             className="artboard-paper"
           />
-          {renderer === "svg" && grid && (
+          {renderer === "svg" && grid && zoom * gridSize > 2.5 && (
             <rect
               width={b.width}
               height={b.height}
@@ -863,7 +918,7 @@ export function Canvas({
                     strokeWidth={1.3 / zoom}
                     pointerEvents="none"
                   />
-                  {selected.length === 1 && tool === "select" && !s.d && (
+                  {selected.length === 1 && tool === "select" && (
                     <rect
                       x={s.w - 4 / zoom}
                       y={s.h - 4 / zoom}
@@ -876,49 +931,79 @@ export function Canvas({
                       onPointerDown={(e) => start(e, s.id, "resize")}
                     />
                   )}
-                  {tool === "node" &&
-                    s.points.map((p, i) => (
-                      <g key={i}>
-                        {(["in", "out"] as const).map((side) => {
-                          const dx = side === "in" ? p.inX : p.outX,
-                            dy = side === "in" ? p.inY : p.outY;
-                          if (dx === undefined || dy === undefined) return null;
-                          return (
-                            <g key={side}>
-                              <line
-                                x1={p.x}
-                                y1={p.y}
-                                x2={p.x + dx}
-                                y2={p.y + dy}
-                                stroke="#7659ff"
-                                strokeWidth={1 / zoom}
-                                pointerEvents="none"
-                              />
-                              <circle
-                                cx={p.x + dx}
-                                cy={p.y + dy}
-                                r={3.5 / zoom}
-                                fill="#7659ff"
-                                className="node-handle"
-                                onPointerDown={(e) =>
-                                  start(e, s.id, "handle", i, side)
-                                }
-                              />
-                            </g>
-                          );
-                        })}
-                        <circle
-                          cx={p.x}
-                          cy={p.y}
-                          r={4 / zoom}
-                          fill="white"
-                          stroke="#7659ff"
-                          strokeWidth={1.5 / zoom}
-                          className="node-handle"
-                          onPointerDown={(e) => start(e, s.id, "node", i)}
-                        />
-                      </g>
-                    ))}
+                  {nodeShape?.id === s.id &&
+                    activeContour &&
+                    activeContour.points
+                      .slice(page * nodePageSize, (page + 1) * nodePageSize)
+                      .map((p, offset) => {
+                        const i = offset + page * nodePageSize;
+                        return (
+                          <g key={i}>
+                            {(["in", "out"] as const).map((side) => {
+                              const dx = side === "in" ? p.inX : p.outX,
+                                dy = side === "in" ? p.inY : p.outY;
+                              if (dx === undefined || dy === undefined)
+                                return null;
+                              return (
+                                <g key={side}>
+                                  <line
+                                    x1={p.x}
+                                    y1={p.y}
+                                    x2={p.x + dx}
+                                    y2={p.y + dy}
+                                    stroke="#7659ff"
+                                    strokeWidth={1 / zoom}
+                                    pointerEvents="none"
+                                  />
+                                  <circle
+                                    cx={p.x + dx}
+                                    cy={p.y + dy}
+                                    r={3.5 / zoom}
+                                    fill="#7659ff"
+                                    className="node-handle"
+                                    onPointerDown={(e) =>
+                                      start(
+                                        e,
+                                        s.id,
+                                        "handle",
+                                        i,
+                                        side,
+                                        contourIndex,
+                                      )
+                                    }
+                                  />
+                                </g>
+                              );
+                            })}
+                            <circle
+                              cx={p.x}
+                              cy={p.y}
+                              r={4 / zoom}
+                              fill={
+                                anchor?.id === s.id &&
+                                anchor.contour === contourIndex &&
+                                anchor.index === i
+                                  ? "#7659ff"
+                                  : "white"
+                              }
+                              stroke="#7659ff"
+                              strokeWidth={1.5 / zoom}
+                              className="node-handle"
+                              aria-label={`Contour ${contourIndex + 1} anchor ${i + 1}`}
+                              onPointerDown={(e) =>
+                                start(
+                                  e,
+                                  s.id,
+                                  "node",
+                                  i,
+                                  undefined,
+                                  contourIndex,
+                                )
+                              }
+                            />
+                          </g>
+                        );
+                      })}
                 </g>
               ))}
           {measurement && (
@@ -1001,26 +1086,82 @@ export function Canvas({
           °
         </div>
       )}
-      {tool === "node" && anchor && (
+      {nodeShape && activeContour && (
         <div className="canvas-hint node-toolbar">
-          {(["Insert", "Remove", "Smooth", "Corner", "Split"] as const).map(
-            (name) => (
+          <label>
+            Contour{" "}
+            <StudioSelect
+              aria-label="Editable contour"
+              value={contourIndex}
+              onChange={(e) => {
+                setContourChoice({ id: nodeShape.id, index: +e.target.value });
+                setNodePage(0);
+                setAnchor(null);
+              }}
+            >
+              {contours.map((c, i) => (
+                <option value={i} key={i}>
+                  {i + 1} / {contours.length} · {c.closed ? "Closed" : "Open"} ·{" "}
+                  {c.points.length} anchors
+                </option>
+              ))}
+            </StudioSelect>
+          </label>
+          {activeContour.points.length > nodePageSize && (
+            <>
+              <button
+                disabled={page === 0}
+                onClick={() => {
+                  setNodePage(page - 1);
+                  setAnchor(null);
+                }}
+              >
+                Previous anchors
+              </button>
+              <span>
+                {page * nodePageSize + 1}–
+                {Math.min(
+                  activeContour.points.length,
+                  (page + 1) * nodePageSize,
+                )}
+              </span>
+              <button
+                disabled={
+                  (page + 1) * nodePageSize >= activeContour.points.length
+                }
+                onClick={() => {
+                  setNodePage(page + 1);
+                  setAnchor(null);
+                }}
+              >
+                Next anchors
+              </button>
+            </>
+          )}
+          {anchor?.id === nodeShape.id &&
+            anchor.contour === contourIndex &&
+            activeContour.points[anchor.index] &&
+            (
+              [
+                "Insert",
+                "Remove",
+                "Smooth",
+                "Corner",
+                "Split",
+              ] as AnchorOperation[]
+            ).map((name) => (
               <button
                 key={name}
                 onClick={() => {
                   try {
                     const s = b.objects.find((s) => s.id === anchor.id);
-                    if (!s || s.locked || s.d || s.regions) return;
-                    const next =
-                      name === "Insert"
-                        ? [insertNode(s, anchor.index)]
-                        : name === "Remove"
-                          ? [removeNode(s, anchor.index)]
-                          : name === "Smooth"
-                            ? [smoothNodes(s, anchor.index)]
-                            : name === "Corner"
-                              ? [cornerNode(s, anchor.index)]
-                              : splitPath(s, anchor.index);
+                    if (!s || s.locked) return;
+                    const next = editPathAnchor(
+                      s,
+                      anchor.contour,
+                      anchor.index,
+                      name,
+                    );
                     apply(
                       b.objects.flatMap((o) => (o.id === s.id ? next : [o])),
                     );
@@ -1033,9 +1174,8 @@ export function Canvas({
               >
                 {name}
               </button>
-            ),
-          )}
-          {nodeMessage && <span>{nodeMessage}</span>}
+            ))}
+          {nodeMessage && <span role="alert">{nodeMessage}</span>}
         </div>
       )}
     </div>

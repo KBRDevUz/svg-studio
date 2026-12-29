@@ -19,6 +19,10 @@ pub struct Document {
     pub work_area: Option<[f64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub components: Option<Vec<ComponentDefinition>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg_script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_count: Option<u32>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -268,6 +272,8 @@ pub struct Appearance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_effect: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flip_x: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flip_y: Option<bool>,
@@ -348,6 +354,7 @@ fn appearance_valid(a: &Appearance) -> bool {
         && a.dash
             .as_ref()
             .is_none_or(|v| v.len() <= 16 && v.iter().all(|n| (0.0..=10000.0).contains(n)))
+        && a.color_effect.as_deref().is_none_or(|v| ["grayscale","sepia","invert"].contains(&v))
         && a.blur.is_none_or(|v| (0.0..=500.0).contains(&v))
         && a.shadow.as_ref().is_none_or(|v| {
             v.x.abs() <= 10000.0
@@ -633,6 +640,12 @@ impl Document {
         {
             return Err("Unsupported document schema".into());
         }
+        if self.repeat_count.is_some_and(|n| n > 65536) {
+            return Err("Invalid animation repeat count".into());
+        }
+        if self.svg_script.as_ref().is_some_and(|s| s.chars().count() > 64000 || s.chars().any(|c| c < ' ' && !matches!(c, '\t' | '\n' | '\r'))) {
+            return Err("Invalid SVG JavaScript".into());
+        }
         if self.work_area.is_some_and(|[start, end]| {
             !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start || end > self.duration
         }) {
@@ -690,6 +703,8 @@ impl Document {
                         markers: None,
                         work_area: None,
                         components: None,
+                        svg_script: None,
+                        repeat_count: None,
                     };
                     master.validate()?;
                     if let Some(constraints) = &v.constraints {
@@ -1169,6 +1184,21 @@ mod tests {
         let d = Document::from_json(source).unwrap();
         assert_eq!(d, Document::from_json(&d.to_json().unwrap()).unwrap());
         assert!(Document::from_json(&source.replace("\"version\":1", "\"version\":2")).is_err());
+    }
+    #[test]
+    fn inert_svg_script_round_trip_and_bounds() {
+        let source = r#"{"version":1,"id":"doc","name":"Fixture","boards":[{"id":"art","name":"Artboard","width":800,"height":600,"objects":[]}],"activeBoard":"art","duration":5,"fps":30,"tracks":[],"svgScript":"const x = 1;"}"#;
+        let document = Document::from_json(source).unwrap();
+        assert_eq!(document.svg_script.as_deref(), Some("const x = 1;"));
+        assert_eq!(document, Document::from_json(&document.to_json().unwrap()).unwrap());
+        let mut invalid = document.clone();
+        invalid.svg_script = Some("x".repeat(64001));
+        assert!(invalid.validate().is_err());
+        let mut repeat = document.clone();
+        repeat.repeat_count = Some(4);
+        assert_eq!(repeat, Document::from_json(&repeat.to_json().unwrap()).unwrap());
+        repeat.repeat_count = Some(65537);
+        assert!(repeat.validate().is_err());
     }
     #[test]
     fn timeline_work_area_round_trip_and_bounds() {

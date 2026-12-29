@@ -1,6 +1,9 @@
 import { test, expect } from "@playwright/test";
 test("draw, edit, export and reopen native project", async ({ page }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page
@@ -43,6 +46,9 @@ test("safe SVG import and explicit rejection of active content", async ({
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   const input = page.locator("input[type=file]");
   await input.setInputFiles({
     name: "sample.svg",
@@ -66,6 +72,9 @@ test("pen creates editable nodes, undo/redo and timeline retain data", async ({
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page.getByRole("button", { name: "Pen (P)", exact: true }).click();
   const area = await page.locator(".workspace-svg").boundingBox();
   if (!area) throw Error("Canvas unavailable");
@@ -87,6 +96,9 @@ test("SVG export round-trips supported geometry and local gradients", async ({
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   const input = page.locator("input[type=file]");
   await input.setInputFiles({
     name: "sample.svg",
@@ -118,6 +130,9 @@ test("dragging the pen creates cubic curves with editable control handles", asyn
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page.getByRole("button", { name: "Pen (P)", exact: true }).click();
   const a = await page.locator(".workspace-svg").boundingBox();
   if (!a) throw Error("Canvas unavailable");
@@ -142,6 +157,9 @@ test("Canvas2D viewport and editable Sketch export/import", async ({
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Continue editing", exact: true })
+    .click();
   await page.locator("input[type=file]").setInputFiles({
     name: "graphic.svg",
     mimeType: "image/svg+xml",
@@ -174,13 +192,11 @@ test("Canvas2D viewport and editable Sketch export/import", async ({
   expect(file.suggestedFilename()).toMatch(/\.sketch$/);
   const path = await file.path();
   if (!path) throw Error("Missing export");
-  await page
-    .locator("input[type=file]")
-    .setInputFiles({
-      name: "graphic.sketch",
-      mimeType: "application/zip",
-      buffer: await import("node:fs/promises").then((fs) => fs.readFile(path)),
-    });
+  await page.locator("input[type=file]").setInputFiles({
+    name: "graphic.sketch",
+    mimeType: "application/zip",
+    buffer: await import("node:fs/promises").then((fs) => fs.readFile(path)),
+  });
   await expect(
     page.getByRole("dialog", { name: "Sketch compatibility report" }),
   ).toBeVisible();
