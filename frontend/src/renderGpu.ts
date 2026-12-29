@@ -16,6 +16,7 @@ export type RendererStatus = {
   direct: number;
   raster: number;
   reason?: string;
+  textureCache?: import("./bitmapCache").TextureCacheStats;
 };
 const cross = (a: Point, b: Point, c: Point) =>
   (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);

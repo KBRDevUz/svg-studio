@@ -178,3 +178,126 @@ it("roundtrips variant families and application-specific constraints in Sketch u
     { horizontal: "stretch", vertical: "start" },
   ]);
 });
+
+it("exports native resize flags and resized bitmap symbol overrides", async () => {
+  const { encodeConstraints, decodeConstraints } = await import(
+    "./sketchConstraints"
+  );
+  for (const h of ["scale", "start", "end", "center", "stretch"] as const)
+    for (const v of ["scale", "start", "end", "center", "stretch"] as const) {
+      const c = { horizontal: h, vertical: v };
+      expect(decodeConstraints(encodeConstraints(c))).toEqual(c);
+    }
+  const { setComponentConstraint } = await import("./components");
+  const png =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+W9sAAAAAASUVORK5CYII=";
+  const second =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  let d = newDocument();
+  const im = {
+    ...shape("image", 20, 20, 40, 40),
+    imageData: png,
+    strokeWidth: 0,
+  };
+  d = replaceObjects(d, [im]);
+  const c = createComponent(d, [im.id], "Image");
+  d = setComponentConstraint(c.doc, c.ids, {
+    horizontal: "stretch",
+    vertical: "start",
+  });
+  const r = insertComponent(
+    d,
+    c.component,
+    d.components![0].variants[0].id,
+    200,
+    100,
+  );
+  d = reviseInstance(r.doc, r.ids, "resize", undefined, { w: 100, h: 80 }).doc;
+  d = reconcileComponents(
+    d,
+    replaceObjects(
+      d,
+      activeBoard(d).objects.map((s) =>
+        r.ids.includes(s.id) ? { ...s, imageData: second } : s,
+      ),
+    ),
+  );
+  const { bytes } = exportSketch(d),
+    files = unzipSync(bytes);
+  const pages = Object.keys(files)
+    .filter((k) => k.startsWith("pages/"))
+    .map((k) => JSON.parse(strFromU8(files[k])));
+  const schema = ((schemas as any).default ?? schemas) as typeof schemas;
+  const validate = new Ajv({
+    strict: false,
+    allErrors: true,
+    unicodeRegExp: false,
+  }).compile(schema.page);
+  for (const page of pages)
+    expect(
+      validate(page),
+      JSON.stringify(validate.errors)?.slice(0, 5000),
+    ).toBe(true);
+  const master = pages
+    .flatMap((p) => p.layers)
+    .find((l) => l._class === "symbolMaster");
+  expect(master.layers[0].resizingConstraint).toBe(10);
+  const instances = pages[0].layers[0].layers.filter(
+    (l: any) => l._class === "symbolInstance",
+  );
+  expect(instances).toHaveLength(2);
+  expect(instances[1].overrideValues[0].overrideName).toMatch(/_image$/);
+  const restored = importSketch(bytes).document.boards[0].objects.find(
+    (s) => s.imageData === second,
+  )!;
+  expect(restored.component?.overrides).toContain("imageData");
+  expect([restored.x, restored.y, restored.w, restored.h]).toEqual([
+    200, 100, 100, 40,
+  ]);
+});
+
+it("preserves a compatible native shared layer style override", () => {
+  let d = newDocument();
+  const s = {
+    ...shape("rect", 0, 0, 30, 30),
+    fill: solid("#aa0000"),
+    sketchStyle: { id: "red", name: "Red" },
+  };
+  d = replaceObjects(d, [s]);
+  const c = createComponent(d, [s.id], "Styled");
+  const r = insertComponent(
+    c.doc,
+    c.component,
+    c.doc.components![0].variants[0].id,
+    100,
+    100,
+  );
+  d = reconcileComponents(
+    r.doc,
+    replaceObjects(
+      r.doc,
+      activeBoard(r.doc).objects.map((o) =>
+        r.ids.includes(o.id)
+          ? {
+              ...o,
+              fill: solid("#0066ff"),
+              sketchStyle: { id: "blue", name: "Blue" },
+            }
+          : o,
+      ),
+    ),
+  );
+  const { bytes } = exportSketch(d),
+    files = unzipSync(bytes);
+  const page = JSON.parse(
+    strFromU8(files[Object.keys(files).find((k) => k.startsWith("pages/"))!]),
+  );
+  expect(page.layers[0].layers[1].overrideValues[0].overrideName).toMatch(
+    /_layerStyle$/,
+  );
+  const restored = importSketch(bytes).document.boards[0].objects.find(
+    (o) => o.sketchStyle?.name === "Blue",
+  )!;
+  expect(restored.fill).toEqual(solid("#0066ff"));
+  expect(restored.component?.overrides).toContain("fill");
+});

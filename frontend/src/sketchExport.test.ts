@@ -133,3 +133,48 @@ describe("Sketch writer", () => {
     ).toBe(90);
   });
 });
+
+it("keeps raster stack PNG assets as deduplicated metadata with a native composite", () => {
+  const png =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+W9sAAAAAASUVORK5CYII=";
+  const d = newDocument(),
+    im = { ...shape("image", 0, 0, 32, 32), imageData: png };
+  Object.assign(im, {
+    rasterStack: {
+      version: 1,
+      width: 1,
+      height: 1,
+      activeLayer: "a",
+      layers: [
+        {
+          id: "a",
+          name: "Wet paint",
+          visible: true,
+          locked: false,
+          opacity: 0.75,
+          blend: "multiply",
+          imageData: png,
+          materialData: png,
+        },
+      ],
+    },
+  });
+  d.boards[0].objects = [im];
+  const { bytes } = exportSketch(d),
+    files = unzipSync(bytes);
+  expect(
+    Object.keys(files).filter((k) => k.startsWith("images/")),
+  ).toHaveLength(1);
+  const page = JSON.parse(
+    strFromU8(files[Object.keys(files).find((k) => k.startsWith("pages/"))!]),
+  );
+  const schema = ((schemas as any).default ?? schemas) as typeof schemas;
+  const validate = new Ajv({
+    strict: false,
+    allErrors: true,
+    unicodeRegExp: false,
+  }).compile(schema.page);
+  expect(validate(page), JSON.stringify(validate.errors)).toBe(true);
+  const restored = importSketch(bytes).document.boards[0].objects[0];
+  expect(restored.rasterStack).toEqual((im as any).rasterStack);
+});

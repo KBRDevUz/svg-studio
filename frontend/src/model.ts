@@ -1,3 +1,4 @@
+import { validateRasterStack, type RasterStackData } from "./rasterStack";
 import { ease, easings, type Easing, type Bezier } from "./easing";
 import { isBrushStroke, type BrushStroke } from "./brushTypes";
 export type Point = {
@@ -120,6 +121,7 @@ export const componentOverrideKeys = [
   "evenOdd",
   "brush",
   "imageData",
+  "rasterStack",
   "appearance",
   "typography",
   "textRuns",
@@ -189,6 +191,7 @@ export type Shape = {
   evenOdd?: boolean;
   brush?: BrushStroke;
   imageData?: string;
+  rasterStack?: RasterStackData;
   appearance?: Appearance;
   typography?: Typography;
   textRuns?: TextRun[];
@@ -536,6 +539,11 @@ export function parseDocument(raw: string): Document {
           ))
       )
         throw Error("Invalid embedded image");
+      if (
+        s.rasterStack !== undefined &&
+        (s.kind !== "image" || !validateRasterStack(s.rasterStack))
+      )
+        throw Error("Invalid raster layer stack");
       if (s.brush !== undefined && !isBrushStroke(s.brush))
         throw Error("Invalid brush stroke");
       if (s.evenOdd !== undefined && typeof s.evenOdd !== "boolean")

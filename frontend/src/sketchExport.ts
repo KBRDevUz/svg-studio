@@ -1,3 +1,4 @@
+import { encodeConstraints } from "./sketchConstraints";
 import { materializeComponent } from "./components";
 import { zipSync, strToU8 } from "fflate";
 import {
@@ -313,6 +314,26 @@ export function exportSketch(doc: Document): SketchExport {
     );
   let generated = 0,
     assetBytes = 0;
+  function stashImage(source: string): J {
+    const m = /^data:image\/(png|jpeg|webp|gif);base64,(.*)$/.exec(source);
+    if (!m) throw Error("Invalid Sketch bitmap");
+    let image = imageRefs.get(source);
+    if (!image) {
+      const data = Uint8Array.from(atob(m[2]), (v) => v.charCodeAt(0));
+      assetBytes += data.length;
+      if (assetBytes > 20_000_000) throw Error("Sketch image budget exceeded");
+      const key = "images/" + uuid() + "." + (m[1] === "jpeg" ? "jpg" : m[1]);
+      files[key] = data;
+      image = {
+        _class: "MSJSONFileReference",
+        _ref_class: "MSImageData",
+        _ref: key,
+      };
+      images.push(image);
+      imageRefs.set(source, image);
+    }
+    return image;
+  }
   function childPath(pts: Point[], closed: boolean, name: string, op = -1): J {
     if (++generated > 10000) throw Error("Sketch export layer budget exceeded");
     const minX = Math.min(...pts.map((p) => p.x)),
@@ -329,6 +350,27 @@ export function exportSketch(doc: Document): SketchExport {
         closed,
       ),
     };
+  }
+  function registerStyle(s: Shape, style: J) {
+    const ref = s.sketchStyle ?? {
+      id: "local-override",
+      name: s.name + " override",
+    };
+    const type = s.kind === "text" ? "text" : "layer",
+      signature = JSON.stringify({ ...style, do_objectID: undefined }),
+      key = type + "|" + ref.id + "|" + signature;
+    let id = sharedSignatures.get(key);
+    if (!id) {
+      id = uuid();
+      sharedSignatures.set(key, id);
+      (type === "text" ? sharedText : sharedLayers).push({
+        _class: "sharedStyle",
+        do_objectID: id,
+        name: ref.name,
+        value: { ...style, do_objectID: uuid() },
+      });
+    }
+    return id;
   }
   function encodeShape(s: Shape, ox: number, oy: number): J | null {
     if (++generated > 10000) throw Error("Sketch export layer budget exceeded");
@@ -531,22 +573,7 @@ export function exportSketch(doc: Document): SketchExport {
           s.name,
           "Original bitmap preserved; Sketch decode support may vary, animated GIF is not preserved as animation.",
         );
-      let image = imageRefs.get(s.imageData!);
-      if (!image) {
-        const data = Uint8Array.from(atob(m[2]), (v) => v.charCodeAt(0));
-        assetBytes += data.length;
-        if (assetBytes > 20_000_000)
-          throw Error("Sketch image budget exceeded");
-        const key = "images/" + uuid() + "." + (m[1] === "jpeg" ? "jpg" : m[1]);
-        files[key] = data;
-        image = {
-          _class: "MSJSONFileReference",
-          _ref_class: "MSImageData",
-          _ref: key,
-        };
-        images.push(image);
-        imageRefs.set(s.imageData!, image);
-      }
+      const image = stashImage(s.imageData!);
       layer = {
         ...common,
         _class: "bitmap",
@@ -555,6 +582,27 @@ export function exportSketch(doc: Document): SketchExport {
         intendedDPI: 72,
         clippingMask: "{{0, 0}, {1, 1}}",
       };
+      if (s.rasterStack) {
+        const { layers, ...stack } = s.rasterStack;
+        layer.userInfo = {
+          "uz.kbrdev.svgstudio.raster": {
+            ...stack,
+            compositeRef: image._ref,
+            layers: layers.map(({ imageData, materialData, ...item }) => ({
+              ...item,
+              imageRef: stashImage(imageData)._ref,
+              ...(materialData
+                ? { materialRef: stashImage(materialData)._ref }
+                : {}),
+            })),
+          },
+        };
+        note(
+          "info",
+          s.name,
+          "Editable paint stack preserved in SVG Studio metadata; other editors see the composite bitmap.",
+        );
+      }
     } else if (s.regions?.length) {
       const layers: J[] = [];
       for (const poly of s.regions)
@@ -639,24 +687,8 @@ export function exportSketch(doc: Document): SketchExport {
       else if (s.kind === "ellipse")
         layer = { ...layer, _class: "oval", edited: false };
     }
-    if (s.sketchStyle && layer.style) {
-      const type = s.kind === "text" ? "text" : "layer",
-        signature = JSON.stringify({ ...layer.style, do_objectID: undefined }),
-        key = type + "|" + s.sketchStyle.id + "|" + signature;
-      let id = sharedSignatures.get(key);
-      if (!id) {
-        id = uuid();
-        sharedSignatures.set(key, id);
-        const table = type === "text" ? sharedText : sharedLayers;
-        table.push({
-          _class: "sharedStyle",
-          do_objectID: id,
-          name: s.sketchStyle.name,
-          value: { ...layer.style, do_objectID: uuid() },
-        });
-      }
-      layer.sharedStyleID = id;
-    }
+    if (s.sketchStyle && layer.style)
+      layer.sharedStyleID = registerStyle(s, layer.style);
     report.imported++;
     return layer;
   }
@@ -678,6 +710,8 @@ export function exportSketch(doc: Document): SketchExport {
           compatible = false;
           continue;
         }
+        if (v.constraints?.[node.id])
+          layer.resizingConstraint = encodeConstraints(v.constraints[node.id]);
         nodes.set(node.id, layer.do_objectID);
         if (layer._class === "group" || layer._class === "shapeGroup")
           compatible = false;
@@ -718,14 +752,14 @@ export function exportSketch(doc: Document): SketchExport {
         includeBackgroundColorInExport: false,
         includeBackgroundColorInInstance: false,
         isFlowHome: false,
-        resizesContent: false,
+        resizesContent: !!Object.keys(v.constraints ?? {}).length,
         layers,
       });
       if (v.constraints && Object.keys(v.constraints).length)
         note(
-          "partial",
+          "info",
           c.name + " / " + v.name,
-          "SVG Studio responsive constraints retained in custom metadata; Sketch resizing constraints are not mapped.",
+          "Responsive constraints encoded as native Sketch resizing flags and metadata.",
         );
       masterX += v.width + 80;
     }
@@ -735,13 +769,23 @@ export function exportSketch(doc: Document): SketchExport {
     const c = doc.components?.find((c) => c.id === link.componentId),
       v = c?.variants.find((v) => v.id === link.variantId),
       sym = symbols.get(link.componentId + "/" + link.variantId);
-    if (
-      !c ||
-      !v ||
-      !sym?.compatible ||
-      leaves.length !== v.objects.length ||
+    if (!c || !v || !sym?.compatible || leaves.length !== v.objects.length)
+      return null;
+    const resized =
       Math.abs(link.w - v.width) > 0.0001 ||
-      Math.abs(link.h - v.height) > 0.0001
+      Math.abs(link.h - v.height) > 0.0001;
+    if (
+      resized &&
+      v.objects.some(
+        (n) =>
+          !["rect", "ellipse", "image"].includes(n.kind) ||
+          n.rotation ||
+          n.radius ||
+          n.strokeWidth ||
+          n.appearance?.shadow ||
+          n.appearance?.blur ||
+          n.clipRegions,
+      )
     )
       return null;
     const expected = materializeComponent(
@@ -762,10 +806,6 @@ export function exportSketch(doc: Document): SketchExport {
       "w",
       "h",
       "rotation",
-      "opacity",
-      "fill",
-      "stroke",
-      "strokeWidth",
       "locked",
       "radius",
       "points",
@@ -774,13 +814,10 @@ export function exportSketch(doc: Document): SketchExport {
       "fontSize",
       "regions",
       "clipRegions",
-      "evenOdd",
       "brush",
-      "imageData",
-      "appearance",
+      "rasterStack",
       "typography",
       "textRuns",
-      "sketchStyle",
     ] as const;
     for (let i = 0; i < leaves.length; i++) {
       const s = leaves[i],
@@ -793,6 +830,45 @@ export function exportSketch(doc: Document): SketchExport {
       )
         return null;
       const node = sym.nodes.get(id)!;
+      const styleKeys = [
+        "opacity",
+        "fill",
+        "stroke",
+        "strokeWidth",
+        "appearance",
+        "evenOdd",
+        "sketchStyle",
+      ] as const;
+      if (styleKeys.some((k) => !equal(s[k], n[k]))) {
+        // Style identity and artwork styling can be mapped, but flips are transform
+        // properties and text styles also carry attributed text metrics.
+        if (
+          s.kind === "text" ||
+          !s.sketchStyle ||
+          !!s.appearance?.flipX !== !!n.appearance?.flipX ||
+          !!s.appearance?.flipY !== !!n.appearance?.flipY
+        )
+          return null;
+        overrideValues.push({
+          _class: "overrideValue",
+          overrideName: node + "_layerStyle",
+          value: registerStyle(s, styling(s)),
+        });
+      }
+      if (s.imageData !== n.imageData) {
+        if (
+          s.kind !== "image" ||
+          !s.imageData ||
+          s.rasterStack ||
+          n.rasterStack
+        )
+          return null;
+        overrideValues.push({
+          _class: "overrideValue",
+          overrideName: node + "_image",
+          value: stashImage(s.imageData),
+        });
+      }
       if (s.text !== n.text) {
         if (s.kind !== "text") return null;
         overrideValues.push({

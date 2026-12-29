@@ -143,6 +143,28 @@ pub enum Kind {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct RasterLayerData {
+    pub id: String,
+    pub name: String,
+    pub visible: bool,
+    pub locked: bool,
+    pub opacity: f64,
+    pub blend: String,
+    pub image_data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_data: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RasterStackData {
+    pub version: u32,
+    pub width: u32,
+    pub height: u32,
+    pub active_layer: String,
+    pub layers: Vec<RasterLayerData>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct Object {
     pub id: String,
     pub name: String,
@@ -176,6 +198,8 @@ pub struct Object {
     pub brush: Option<BrushStroke>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_data: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raster_stack: Option<RasterStackData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appearance: Option<Appearance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -405,6 +429,101 @@ pub struct Keyframe {
 fn valid_num(n: f64) -> bool {
     n.is_finite() && n.abs() <= 1e7
 }
+fn raster_png_valid(data: &str, w: u32, h: u32) -> bool {
+    let Some(body) = data.strip_prefix("data:image/png;base64,") else {
+        return false;
+    };
+    if data.len() > 5_400_000 || body.len() < 32 || body.len() % 4 != 0 {
+        return false;
+    }
+    let chars = body.as_bytes();
+    let mut header = [0u8; 24];
+    let index = |c: u8| -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    for i in 0..8 {
+        let p = i * 4;
+        let Some(a) = index(chars[p]) else {
+            return false;
+        };
+        let Some(b) = index(chars[p + 1]) else {
+            return false;
+        };
+        let Some(c) = index(chars[p + 2]) else {
+            return false;
+        };
+        let Some(d) = index(chars[p + 3]) else {
+            return false;
+        };
+        header[i * 3] = (a << 2) | (b >> 4);
+        header[i * 3 + 1] = (b << 4) | (c >> 2);
+        header[i * 3 + 2] = (c << 6) | d;
+    }
+    let padding = body.trim_end_matches('=');
+    header[0..8] == [137, 80, 78, 71, 13, 10, 26, 10]
+        && header[8..12] == [0, 0, 0, 13]
+        && &header[12..16] == b"IHDR"
+        && u32::from_be_bytes(header[16..20].try_into().unwrap()) == w
+        && u32::from_be_bytes(header[20..24].try_into().unwrap()) == h
+        && body.len() - padding.len() <= 2
+        && padding.bytes().all(|c| index(c).is_some())
+}
+fn raster_stack_valid(r: &RasterStackData) -> bool {
+    if r.version != 1
+        || r.width < 1
+        || r.width > 1536
+        || r.height < 1
+        || r.height > 1536
+        || r.layers.is_empty()
+        || r.layers.len() > 12
+        || r.width as usize * r.height as usize * 6 * r.layers.len() > 72 * 1024 * 1024
+    {
+        return false;
+    }
+    let modes = [
+        "normal",
+        "multiply",
+        "screen",
+        "overlay",
+        "darken",
+        "lighten",
+        "difference",
+        "exclusion",
+        "hard-light",
+        "soft-light",
+        "color-dodge",
+        "color-burn",
+    ];
+    let mut ids = HashSet::new();
+    let mut bytes = 0usize;
+    for l in &r.layers {
+        if l.id.is_empty()
+            || l.id.encode_utf16().count() > 200
+            || l.name.encode_utf16().count() > 200
+            || !ids.insert(&l.id)
+            || !opacity(l.opacity)
+            || !modes.contains(&l.blend.as_str())
+            || !raster_png_valid(&l.image_data, r.width, r.height)
+            || l.material_data
+                .as_ref()
+                .is_some_and(|v| !raster_png_valid(v, r.width, r.height))
+        {
+            return false;
+        }
+        bytes += l.image_data.len() + l.material_data.as_ref().map_or(0, |v| v.len());
+        if bytes > 12_000_000 {
+            return false;
+        }
+    }
+    ids.contains(&r.active_layer)
+}
 fn color(c: &str) -> bool {
     c == "none"
         || (matches!(c.len(), 4 | 7)
@@ -556,6 +675,7 @@ impl Document {
                         "evenOdd",
                         "brush",
                         "imageData",
+                        "rasterStack",
                         "appearance",
                         "typography",
                         "textRuns",
@@ -719,6 +839,12 @@ impl Document {
                     if !valid {
                         return Err("Invalid embedded image".into());
                     }
+                }
+                if s.raster_stack
+                    .as_ref()
+                    .is_some_and(|r| s.kind != Kind::Image || !raster_stack_valid(r))
+                {
+                    return Err("Invalid raster layer stack".into());
                 }
                 if s.brush.as_ref().is_some_and(|b| !brush_valid(b)) {
                     return Err("Invalid brush stroke".into());
@@ -911,6 +1037,23 @@ mod tests {
         assert_eq!(d, Document::from_json(&d.to_json().unwrap()).unwrap());
         value["boards"][0]["objects"][0]["component"]["nodeId"] = "missing".into();
         assert!(Document::from_json(&value.to_string()).is_err());
+    }
+    #[test]
+    fn raster_stack_round_trip_and_bounds() {
+        let png="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+W9sAAAAAASUVORK5CYII=";
+        let value = serde_json::json!({"version":1,"width":1,"height":1,"activeLayer":"wet","layers":[{"id":"wet","name":"Wet paint","visible":true,"locked":false,"opacity":0.75,"blend":"multiply","imageData":png,"materialData":png}]});
+        let stack: RasterStackData = serde_json::from_value(value.clone()).unwrap();
+        assert!(raster_stack_valid(&stack));
+        assert_eq!(serde_json::to_value(&stack).unwrap(), value);
+        let mut bad = stack.clone();
+        bad.width = 2;
+        assert!(!raster_stack_valid(&bad));
+        let mut bad = stack.clone();
+        bad.active_layer = "missing".into();
+        assert!(!raster_stack_valid(&bad));
+        let mut bad = stack.clone();
+        bad.layers.push(bad.layers[0].clone());
+        assert!(!raster_stack_valid(&bad));
     }
     #[test]
     fn rich_ranges_and_clipping_round_trip() {

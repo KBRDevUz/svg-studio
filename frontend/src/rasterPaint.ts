@@ -41,7 +41,14 @@ export type RasterTool =
   | "pattern"
   | "noise"
   | "contrast"
-  | "threshold";
+  | "threshold"
+  | "watercolor"
+  | "oil"
+  | "gouache"
+  | "wet-blend"
+  | "dry-brush"
+  | "water-wash"
+  | "pigment-lift";
 export type RasterBrush = {
   tool: RasterTool;
   color: Pixel;
@@ -54,6 +61,10 @@ export type RasterBrush = {
   secondary?: Pixel;
   targetColor?: Pixel;
   tolerance?: number;
+  water?: number;
+  viscosity?: number;
+  pigmentLoad?: number;
+  grain?: number;
   cloneSource?: PixelPoint;
   cloneStart?: PixelPoint;
 };
@@ -64,9 +75,11 @@ type Tile = {
   h: number;
   before: Uint8ClampedArray;
   after?: Uint8ClampedArray;
+  materialBefore?: Uint8Array;
+  materialAfter?: Uint8Array;
 };
 type SelectionState = { rect: PixelRect | null; mask: Uint8Array | null };
-type Edit = {
+export type RasterEdit = {
   tiles: Tile[];
   bytes: number;
   selectionBefore?: SelectionState;
@@ -266,12 +279,14 @@ export class RasterSurface {
     this.pendingSelection = this.selectionState();
     const r = this.selection,
       saved = this.pixels.slice(),
+      savedMaterial = this.material?.slice(),
       mask = new Uint8Array(this.width * this.height);
     for (let y = r.y; y < r.y + r.h; y++)
       for (let x = r.x; x < r.x + r.w; x++)
         if (this.inside(x, y)) {
           mask[y * this.width + x] = 1;
           this.write(x, y, [0, 0, 0, 0]);
+          if (savedMaterial) this.setMaterial(x, y, 0, 0);
         }
     this.deselect();
     const moved = new Uint8Array(mask.length);
@@ -282,17 +297,275 @@ export class RasterSurface {
             yy = y + dy;
           if (!this.inside(xx, yy)) continue;
           this.blend(xx, yy, this.sample(x, y, saved), 1);
+          if (savedMaterial) {
+            const i = (y * this.width + x) * 2;
+            this.setMaterial(xx, yy, savedMaterial[i], savedMaterial[i + 1]);
+          }
           moved[yy * this.width + xx] = 1;
         }
     this.installMask(moved);
     this.mark(0, 0, this.width, this.height);
   }
   private pending: Map<number, Tile> | null = null;
-  private past: Edit[] = [];
-  private future: Edit[] = [];
+  private past: RasterEdit[] = [];
+  private future: RasterEdit[] = [];
   private source: Uint8ClampedArray | null = null;
   private dirty: PixelRect | null = null;
   private smudge: Pixel | null = null;
+  // Interleaved 8-bit water and pigment thickness; allocated only for physical tools.
+  private material: Uint8Array | null = null;
+  get materialBytes() {
+    return this.material?.byteLength ?? 0;
+  }
+  get hasMaterial() {
+    return !!this.material;
+  }
+  materialData() {
+    return this.material?.slice();
+  }
+  restoreMaterial(data: Uint8Array) {
+    if (data.length !== this.width * this.height * 2)
+      throw Error("Invalid paint material buffer");
+    this.material = new Uint8Array(data);
+  }
+  sampleMaterial(x: number, y: number): [number, number] {
+    x = clamp(Math.floor(x), 0, this.width - 1);
+    y = clamp(Math.floor(y), 0, this.height - 1);
+    const i = (y * this.width + x) * 2;
+    return [this.material?.[i] ?? 0, this.material?.[i + 1] ?? 0];
+  }
+  private ensureMaterial() {
+    return (
+      this.material ??
+      (this.material = new Uint8Array(this.width * this.height * 2))
+    );
+  }
+  private copyMaterial(t: PixelRect) {
+    if (!this.material) return undefined;
+    const out = new Uint8Array(t.w * t.h * 2);
+    for (let y = 0; y < t.h; y++)
+      out.set(
+        this.material.subarray(
+          ((y + t.y) * this.width + t.x) * 2,
+          ((y + t.y) * this.width + t.x + t.w) * 2,
+        ),
+        y * t.w * 2,
+      );
+    return out;
+  }
+  private restoreMaterialTile(t: Tile, data?: Uint8Array) {
+    if (!data && !this.material) return;
+    const m = this.ensureMaterial();
+    for (let y = 0; y < t.h; y++) {
+      const offset = ((y + t.y) * this.width + t.x) * 2;
+      if (data) m.set(data.subarray(y * t.w * 2, (y + 1) * t.w * 2), offset);
+      else m.fill(0, offset, offset + t.w * 2);
+    }
+  }
+  private setMaterial(x: number, y: number, water: number, thickness: number) {
+    if (!this.inside(x, y)) return;
+    const m = this.ensureMaterial(),
+      i = (y * this.width + x) * 2,
+      w = Math.round(clamp(water, 0, 255)),
+      h = Math.round(clamp(thickness, 0, 255));
+    if (m[i] === w && m[i + 1] === h) return;
+    this.touch(x, y);
+    m[i] = w;
+    m[i + 1] = h;
+    this.mark(x, y, 1, 1);
+  }
+  private materialChanged(a?: Uint8Array, b?: Uint8Array) {
+    return a && b
+      ? !a.every((v, i) => v === b[i])
+      : !!(a?.some((v) => v) || b?.some((v) => v));
+  }
+  // Optical-density pigment mixing (subtractive approximation), not RGB interpolation.
+  private pigmentMix(a: Pixel, b: Pixel, t: number): Pixel {
+    const reflect = (v: number) => Math.max(0.008, v / 255);
+    return [0, 1, 2]
+      .map(
+        (i) =>
+          255 *
+          Math.exp(
+            Math.log(reflect(a[i])) * (1 - t) + Math.log(reflect(b[i])) * t,
+          ),
+      )
+      .concat(a[3]) as Pixel;
+  }
+  private physicalDab(
+    x: number,
+    y: number,
+    p: PixelPoint,
+    brush: RasterBrush,
+    k: number,
+    hash: number,
+    distance: number,
+  ) {
+    const [water, thick] = this.sampleMaterial(x, y),
+      a = this.sample(x, y);
+    const wet = clamp(brush.water ?? 0.65, 0, 1),
+      viscosity = clamp(brush.viscosity ?? 0.55, 0, 1),
+      load = clamp(brush.pigmentLoad ?? 0.8, 0, 1),
+      grain = clamp(brush.grain ?? 0.35, 0, 1);
+    const paper = 1 - grain * hash * 0.8;
+    if (brush.tool === "water-wash") {
+      this.setMaterial(x, y, water + k * wet * 180, thick);
+      return;
+    }
+    if (brush.tool === "pigment-lift") {
+      const lift = k * (0.25 + (0.75 * water) / 255);
+      this.blend(x, y, [0, 0, 0, 255], lift, true);
+      this.setMaterial(x, y, water * (1 - lift * 0.7), thick * (1 - lift));
+      return;
+    }
+    if (brush.tool === "wet-blend") {
+      if (!this.smudge) this.smudge = this.sample(p.x, p.y);
+      const mobility =
+          (1 - viscosity * 0.75) * (0.16 + 0.84 * Math.max(water / 255, wet)),
+        b = this.smudge;
+      if (b[3] > 0) {
+        const t = k * mobility * 0.65,
+          mixed = a[3] ? this.pigmentMix(a, b, t) : b;
+        this.blend(x, y, [mixed[0], mixed[1], mixed[2], b[3]], t);
+      }
+      this.setMaterial(x, y, water + k * wet * 65, thick);
+      return;
+    }
+    const watercolor = brush.tool === "watercolor",
+      oil = brush.tool === "oil",
+      gouache = brush.tool === "gouache";
+    if (brush.tool === "dry-brush")
+      k *= hash > 0.33 + grain * 0.25 ? paper * 0.9 : 0;
+    else if (watercolor) k *= paper * (0.25 + 0.55 * load) * (1 - 0.48 * wet);
+    else if (oil) k *= paper * (0.66 + 0.34 * load);
+    else if (gouache) k *= paper * (0.7 + 0.3 * load);
+    if (k <= 0) return;
+    const deposition = k * load;
+    const blendAmount =
+      a[3] > 0
+        ? clamp(
+            (water / 255 + wet * 0.5) * (1 - viscosity * 0.72) * deposition,
+            0,
+            0.86,
+          )
+        : 0;
+    const color = blendAmount
+      ? this.pigmentMix(brush.color, a, blendAmount)
+      : brush.color;
+    // Oil thickness modulates bristle relief; watercolor deposits transparent pigment.
+    const relief = oil
+      ? 1 - 0.16 * Math.sin((x + y * 0.62) * 1.7) * (thick / 255)
+      : 1;
+    this.blend(x, y, color, k * relief);
+    const addedWater = watercolor
+      ? wet * 160
+      : oil
+        ? wet * 60
+        : gouache
+          ? wet * 100
+          : wet * 20;
+    const addedThickness = oil ? 150 : gouache ? 95 : watercolor ? 28 : 38;
+    this.setMaterial(
+      x,
+      y,
+      water + k * addedWater,
+      thick + deposition * addedThickness,
+    );
+  }
+  // One explicit bounded simulation step: diffusion of water and pigment across
+  // four neighbours, evaporation, paper absorption and thickness-dependent flow.
+  // All writes share the same tile transaction, including wetness-only edits.
+  advanceWet(steps = 1, dryRate = 0.12, diffusion = 0.65) {
+    if (!this.material) return;
+    steps = Math.max(1, Math.min(8, Math.floor(steps)));
+    for (let step = 0; step < steps; step++) {
+      const material = this.material.slice(),
+        pixels = this.pixels.slice();
+      const selection = this.selection ?? {
+        x: 0,
+        y: 0,
+        w: this.width,
+        h: this.height,
+      };
+      let left = selection.x + selection.w,
+        right = selection.x - 1,
+        top = selection.y + selection.h,
+        bottom = selection.y - 1;
+      for (let y = selection.y; y < selection.y + selection.h; y++)
+        for (let x = selection.x; x < selection.x + selection.w; x++)
+          if (material[(y * this.width + x) * 2]) {
+            left = Math.min(left, x);
+            right = Math.max(right, x);
+            top = Math.min(top, y);
+            bottom = Math.max(bottom, y);
+          }
+      if (right < left || bottom < top) break;
+      const x0 = Math.max(selection.x, left - 1),
+        y0 = Math.max(selection.y, top - 1);
+      const r = {
+        x: x0,
+        y: y0,
+        w: Math.min(selection.x + selection.w, right + 2) - x0,
+        h: Math.min(selection.y + selection.h, bottom + 2) - y0,
+      };
+      const flow = clamp(diffusion, 0, 1) * 0.18;
+      for (let y = r.y; y < r.y + r.h; y++)
+        for (let x = r.x; x < r.x + r.w; x++) {
+          if (!this.inside(x, y)) continue;
+          const i = (y * this.width + x) * 2,
+            water = material[i],
+            thick = material[i + 1];
+          let mixWater = water,
+            mass = pixels[(i / 2) * 4 + 3] / 255,
+            c0 = pixels[i * 2] * mass,
+            c1 = pixels[i * 2 + 1] * mass,
+            c2 = pixels[i * 2 + 2] * mass;
+          let height = thick;
+          for (let dir = 0; dir < 4; dir++) {
+            const nx = x + (dir === 0 ? -1 : dir === 1 ? 1 : 0),
+              ny = y + (dir === 2 ? -1 : dir === 3 ? 1 : 0);
+            if (!this.inside(nx, ny)) continue;
+            const j = (ny * this.width + nx) * 2,
+              nw = material[j],
+              nh = material[j + 1];
+            if (water === 0 && nw === 0) continue;
+            const mobility =
+              Math.min(1, Math.max(water, nw) / 150) *
+              (1 - Math.max(thick, nh) / 360) *
+              flow;
+            mixWater += (nw - water) * flow;
+            const nalpha = pixels[j * 2 + 3] / 255,
+              alpha = pixels[i * 2 + 3] / 255;
+            mass += (nalpha - alpha) * mobility;
+            c0 += (pixels[j * 2] * nalpha - pixels[i * 2] * alpha) * mobility;
+            c1 +=
+              (pixels[j * 2 + 1] * nalpha - pixels[i * 2 + 1] * alpha) *
+              mobility;
+            c2 +=
+              (pixels[j * 2 + 2] * nalpha - pixels[i * 2 + 2] * alpha) *
+              mobility;
+            height += (nh - thick) * mobility * 0.38;
+          }
+          const absorbed = clamp(dryRate, 0, 1) * (1.5 + mixWater * 0.25);
+          const nextWater = Math.max(0, mixWater - absorbed);
+          if (water || nextWater || thick !== Math.round(height)) {
+            if (mass > 0.0005)
+              this.write(x, y, [c0 / mass, c1 / mass, c2 / mass, mass * 255]);
+            else this.write(x, y, [0, 0, 0, 0]);
+            this.setMaterial(x, y, nextWater, height);
+          }
+        }
+    }
+  }
+  dryPaint() {
+    if (!this.material) return;
+    const r = this.selection ?? { x: 0, y: 0, w: this.width, h: this.height };
+    for (let y = r.y; y < r.y + r.h; y++)
+      for (let x = r.x; x < r.x + r.w; x++) {
+        const [water, thick] = this.sampleMaterial(x, y);
+        if (water) this.setMaterial(x, y, 0, thick);
+      }
+  }
   constructor(
     readonly width: number,
     readonly height: number,
@@ -381,35 +654,49 @@ export class RasterSurface {
         w: Math.min(TILE, this.width - tx * TILE),
         h: Math.min(TILE, this.height - ty * TILE),
       };
-      this.pending.set(key, { ...r, before: this.copy(r) });
+      this.pending.set(key, {
+        ...r,
+        before: this.copy(r),
+        materialBefore: this.copyMaterial(r),
+      });
     }
   }
-  commit() {
-    if (!this.pending) return false;
+  finishEdit(): RasterEdit | null {
+    if (!this.pending) return null;
     const tiles: Tile[] = [];
     let bytes = 0;
     for (const t of this.pending.values()) {
-      const after = this.copy(t);
-      if (after.every((v, i) => v === t.before[i])) continue;
-      tiles.push({ ...t, after });
-      bytes += after.byteLength * 2;
+      const after = this.copy(t),
+        materialAfter = this.copyMaterial(t);
+      if (
+        after.every((v, i) => v === t.before[i]) &&
+        !this.materialChanged(t.materialBefore, materialAfter)
+      )
+        continue;
+      tiles.push({ ...t, after, materialAfter });
+      bytes +=
+        after.byteLength * 2 +
+        (t.materialBefore?.byteLength ?? 0) +
+        (materialAfter?.byteLength ?? 0);
     }
     this.pending = null;
     this.source = null;
     this.smudge = null;
-    if (!tiles.length) {
-      this.pendingSelection = undefined;
-      return false;
-    }
-    this.future = [];
     const selectionBefore = this.pendingSelection,
       selectionAfter = selectionBefore ? this.selectionState() : undefined;
+    this.pendingSelection = undefined;
+    if (!tiles.length && !selectionBefore) return null;
     bytes +=
       (selectionBefore?.mask?.byteLength ?? 0) +
       (selectionAfter?.mask?.byteLength ?? 0);
-    this.pendingSelection = undefined;
-    this.past.push({ tiles, bytes, selectionBefore, selectionAfter });
-    let total = this.past.reduce((a, v) => a + v.bytes, 0);
+    return { tiles, bytes, selectionBefore, selectionAfter };
+  }
+  commit() {
+    const edit = this.finishEdit();
+    if (!edit) return false;
+    this.future = [];
+    this.past.push(edit);
+    let total = this.past.reduce((n, v) => n + v.bytes, 0);
     while (
       this.past.length > HISTORY_LIMIT ||
       (total > HISTORY_BYTES && this.past.length > 1)
@@ -417,9 +704,22 @@ export class RasterSurface {
       total -= this.past.shift()!.bytes;
     return true;
   }
+  applyEdit(edit: RasterEdit, direction: "undo" | "redo") {
+    if (this.pending) this.cancel();
+    const undo = direction === "undo";
+    for (const t of edit.tiles) {
+      this.restore(t, undo ? t.before : t.after!);
+      this.restoreMaterialTile(t, undo ? t.materialBefore : t.materialAfter);
+    }
+    const selection = undo ? edit.selectionBefore : edit.selectionAfter;
+    if (selection) this.restoreSelection(selection);
+  }
   cancel() {
     if (this.pending)
-      for (const t of this.pending.values()) this.restore(t, t.before);
+      for (const t of this.pending.values()) {
+        this.restore(t, t.before);
+        this.restoreMaterialTile(t, t.materialBefore);
+      }
     this.pending = null;
     if (this.pendingSelection) this.restoreSelection(this.pendingSelection);
     this.pendingSelection = undefined;
@@ -430,16 +730,14 @@ export class RasterSurface {
     if (this.pending) this.cancel();
     const edit = this.past.pop();
     if (!edit) return;
-    for (const t of edit.tiles) this.restore(t, t.before);
-    if (edit.selectionBefore) this.restoreSelection(edit.selectionBefore);
+    this.applyEdit(edit, "undo");
     this.future.push(edit);
   }
   redo() {
     if (this.pending) this.cancel();
     const edit = this.future.pop();
     if (!edit) return;
-    for (const t of edit.tiles) this.restore(t, t.after!);
-    if (edit.selectionAfter) this.restoreSelection(edit.selectionAfter);
+    this.applyEdit(edit, "redo");
     this.past.push(edit);
   }
   setSelection(a: PixelPoint, b: PixelPoint) {
@@ -476,9 +774,11 @@ export class RasterSurface {
     if (!this.inside(x, y)) return;
     const i = (y * this.width + x) * 4;
     const v = p.map((v) => Math.round(clamp(v, 0, 255)));
-    if (v.every((v, j) => v === this.pixels[i + j])) return;
+    const clearMaterial = v[3] === 0 && !!this.material?.[i / 2 + 1];
+    if (v.every((v, j) => v === this.pixels[i + j]) && !clearMaterial) return;
     this.touch(x, y);
     this.pixels.set(v, i);
+    if (clearMaterial) this.material![i / 2 + 1] = 0;
   }
   private blend(x: number, y: number, c: Pixel, k: number, erase = false) {
     const d = this.sample(x, y),
@@ -559,8 +859,21 @@ export class RasterSurface {
         if (brush.tool === "spray") k *= hash < 0.13 * (1 - d) + 0.02 ? 1 : 0;
         if (!k) continue;
         switch (brush.tool) {
+          case "watercolor":
+          case "oil":
+          case "gouache":
+          case "wet-blend":
+          case "dry-brush":
+          case "water-wash":
+          case "pigment-lift":
+            this.physicalDab(x, y, p, brush, k, hash, d);
+            break;
           case "eraser":
             this.blend(x, y, [0, 0, 0, 255], k, true);
+            if (this.material) {
+              const [w, h] = this.sampleMaterial(x, y);
+              this.setMaterial(x, y, w * (1 - k), h * (1 - k));
+            }
             break;
           case "smudge":
             if (sourceColor) this.mix(x, y, sourceColor, k * 0.7);
@@ -739,6 +1052,12 @@ export class RasterSurface {
             this.blend(x, y, brush.color, k);
         }
       }
+    if (brush.tool === "wet-blend") {
+      const c = this.sample(p.x, p.y);
+      if (c[3] && this.smudge)
+        this.smudge = this.pigmentMix(this.smudge, c, 0.22);
+      else if (c[3]) this.smudge = c;
+    }
     if (smooth && sourceColor) {
       const c = this.sample(p.x, p.y);
       this.smudge = sourceColor.map((v, i) => v * 0.75 + c[i] * 0.25) as Pixel;
@@ -873,6 +1192,7 @@ export class RasterSurface {
     color: Pixel = [0, 0, 0, 255],
   ) {
     const src = this.pixels.slice(),
+      material = this.material?.slice(),
       r = this.selection ?? { x: 0, y: 0, w: this.width, h: this.height };
     for (let y = r.y; y < r.y + r.h; y++)
       for (let x = r.x; x < r.x + r.w; x++) {
@@ -901,6 +1221,22 @@ export class RasterSurface {
             break;
         }
         this.write(x, y, v);
+        if (
+          material &&
+          (mode === "clear" || mode === "flip-x" || mode === "flip-y")
+        ) {
+          let xx = x,
+            yy = y;
+          if (mode === "flip-x") xx = r.x + r.w - 1 - (x - r.x);
+          if (mode === "flip-y") yy = r.y + r.h - 1 - (y - r.y);
+          const i = (yy * this.width + xx) * 2;
+          this.setMaterial(
+            x,
+            y,
+            mode === "clear" ? 0 : material[i],
+            mode === "clear" ? 0 : material[i + 1],
+          );
+        }
       }
     this.mark(r.x, r.y, r.w, r.h);
   }

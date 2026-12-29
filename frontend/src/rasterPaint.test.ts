@@ -209,3 +209,31 @@ it.each([
   s.undo();
   expect(s.pixels).toEqual(before);
 });
+
+it("simulates wet pigment diffusion, drying and material-aware history", () => {
+  const s = new RasterSurface(32, 32);
+  s.begin();
+  s.dab(
+    { x: 16, y: 16 },
+    { ...brush, tool: "watercolor", size: 8, water: 0.95, pigmentLoad: 0.9 },
+  );
+  s.commit();
+  const before = s.materialData()!;
+  expect(before.some((v, i) => i % 2 === 0 && v > 0)).toBe(true);
+  const initial = s.pixels.slice();
+  s.begin();
+  s.advanceWet(4, 0.1, 1);
+  s.commit();
+  expect(s.pixels).not.toEqual(initial);
+  const wet = s.materialData()!;
+  s.begin();
+  s.dryPaint();
+  s.commit();
+  expect(s.materialData()!.every((v, i) => i % 2 === 1 || v === 0)).toBe(true);
+  s.undo();
+  expect(s.materialData()).toEqual(wet);
+  s.undo();
+  expect(s.materialData()).toEqual(before);
+  s.redo();
+  expect(s.materialData()).toEqual(wet);
+});

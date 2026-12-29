@@ -32,6 +32,21 @@ import {
   Aperture,
   Sparkles,
   Contrast,
+  Plus,
+  Trash2,
+  Eye,
+  EyeOff,
+  Lock,
+  Unlock,
+  ArrowUp,
+  ArrowDown,
+  Layers,
+  Upload,
+  Merge,
+  Flame,
+  Paintbrush2,
+  Waves,
+  Wind,
 } from "lucide-react";
 import { Board, Shape, shape, solid } from "./model";
 import { DialogShell } from "./WorkspaceDialogs";
@@ -44,7 +59,15 @@ import {
   colorHex,
   surfaceSize,
 } from "./rasterPaint";
-import { validateImageData } from "./images";
+import { bytesDataUrl } from "./images";
+import {
+  RasterLayerStack,
+  rasterBlendModes,
+  encodePixels,
+  decodePixels,
+} from "./rasterStack";
+import { imageDimensions } from "./bitmapCache";
+import { uid } from "./model";
 const tools = [
   ["brush", "Brush", Brush],
   ["pencil", "Pixel pencil", Pencil],
@@ -84,8 +107,36 @@ const tools = [
   ["noise", "Noise brush", Sparkles],
   ["contrast", "Contrast brush", Contrast],
   ["threshold", "Threshold brush", SlidersHorizontal],
+  ["watercolor", "Watercolor", Droplets],
+  ["oil", "Oil paint", Paintbrush2],
+  ["gouache", "Gouache", Brush],
+  ["wet-blend", "Wet pigment blend", Blend],
+  ["dry-brush", "Dry bristle", Wind],
+  ["water-wash", "Water wash", Waves],
+  ["pigment-lift", "Pigment lift", Eraser],
 ] as const;
+const physicalTools = [
+  "watercolor",
+  "oil",
+  "gouache",
+  "wet-blend",
+  "dry-brush",
+  "water-wash",
+  "pigment-lift",
+];
 const categories = [
+  [
+    "Physical media",
+    [
+      "watercolor",
+      "oil",
+      "gouache",
+      "wet-blend",
+      "dry-brush",
+      "water-wash",
+      "pigment-lift",
+    ],
+  ],
   [
     "Painting",
     [
@@ -158,6 +209,8 @@ export function RasterPaintStudio({
 }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null),
     engine = useRef<RasterSurface | null>(null),
+    stackRef = useRef<RasterLayerStack | null>(null),
+    layerFile = useRef<HTMLInputElement>(null),
     drag = useRef<{
       start: PixelPoint;
       last: PixelPoint;
@@ -176,6 +229,13 @@ export function RasterPaintStudio({
     [spacing, setSpacing] = useState(0.13),
     [pressure, setPressure] = useState(true),
     [tolerance, setTolerance] = useState(28),
+    [water, setWater] = useState(0.65),
+    [viscosity, setViscosity] = useState(0.55),
+    [pigmentLoad, setPigmentLoad] = useState(0.8),
+    [grain, setGrain] = useState(0.35),
+    [dryRate, setDryRate] = useState(0.12),
+    [diffusion, setDiffusion] = useState(0.65),
+    [autoWet, setAutoWet] = useState(true),
     [zoom, setZoom] = useState(1),
     [ready, setReady] = useState(false),
     [error, setError] = useState(""),
@@ -187,16 +247,19 @@ export function RasterPaintStudio({
     } | null>(null);
   const dirtyRef = useRef(false);
   const refresh = () => {
-    const e = engine.current,
+    const stack = stackRef.current,
       c = canvas.current;
-    if (!e || !c) return;
-    if (c.width !== e.width) c.width = e.width;
-    if (c.height !== e.height) c.height = e.height;
-    const ctx = c.getContext("2d")!;
-    const d = e.takeDirty();
-    if (d)
+    if (!stack || !c) return;
+    engine.current = stack.active.surface;
+    const resize = c.width !== stack.width || c.height !== stack.height;
+    if (c.width !== stack.width) c.width = stack.width;
+    if (c.height !== stack.height) c.height = stack.height;
+    const ctx = c.getContext("2d")!,
+      dirty = stack.refresh();
+    if (dirty || resize) {
+      const d = dirty ?? { x: 0, y: 0, w: stack.width, h: stack.height };
       ctx.putImageData(
-        new ImageData(e.pixels, e.width, e.height),
+        new ImageData(stack.pixels, stack.width, stack.height),
         0,
         0,
         d.x,
@@ -204,55 +267,60 @@ export function RasterPaintStudio({
         d.w,
         d.h,
       );
+    }
     setRevision((v) => v + 1);
   };
   useEffect(() => {
     let live = true;
     async function load() {
       try {
-        let width = board.width,
-          height = board.height,
-          source: ImageBitmap | undefined;
-        if (layer?.imageData) {
-          const match =
-            /^data:(image\/(?:png|jpeg|webp|gif));base64,(.*)$/.exec(
-              layer.imageData,
+        let stack: RasterLayerStack;
+        if (layer?.rasterStack)
+          stack = await RasterLayerStack.decode(layer.rasterStack);
+        else {
+          let w = board.width,
+            h = board.height;
+          if (layer?.imageData) {
+            const d = imageDimensions(layer.imageData);
+            if (!d) throw Error("Invalid raster image header");
+            w = d.w;
+            h = d.h;
+          }
+          const dim = surfaceSize(w, h),
+            initial = layer?.imageData
+              ? await decodePixels(layer.imageData, dim.w, dim.h)
+              : undefined;
+          const initialLayer = {
+            id: uid(),
+            name: layer?.name.slice(0, 200) ?? "Paint 1",
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blend: "normal" as const,
+            surface: new RasterSurface(dim.w, dim.h, initial),
+          };
+          stack = new RasterLayerStack(
+            dim.w,
+            dim.h,
+            [initialLayer],
+            initialLayer.id,
+          );
+          if (dim.w !== Math.round(w) || dim.h !== Math.round(h))
+            setError(
+              "Working surface scaled to " +
+                dim.w +
+                " × " +
+                dim.h +
+                " px. Original unchanged until Apply.",
             );
-          if (!match) throw Error("Invalid image layer");
-          const blob = new Blob(
-            [Uint8Array.from(atob(match[2]), (v) => v.charCodeAt(0))],
-            { type: match[1] },
-          );
-          source = await createImageBitmap(blob);
-          width = source.width;
-          height = source.height;
         }
-        const dim = surfaceSize(width, height);
-        if (!live) {
-          source?.close();
-          return;
-        }
-        let initial: Uint8ClampedArray | undefined;
-        if (source) {
-          const c = document.createElement("canvas");
-          c.width = dim.w;
-          c.height = dim.h;
-          const ctx = c.getContext("2d")!;
-          ctx.drawImage(source, 0, 0, dim.w, dim.h);
-          initial = ctx.getImageData(0, 0, dim.w, dim.h).data;
-          source.close();
-        }
-        engine.current = new RasterSurface(dim.w, dim.h, initial);
+        if (!live) return;
+        stackRef.current = stack;
+        engine.current = stack.active.surface;
         setReady(true);
-        requestAnimationFrame(() => live && refresh());
-        if (dim.w !== Math.round(width) || dim.h !== Math.round(height))
-          setError(
-            "Working surface scaled to " +
-              dim.w +
-              " × " +
-              dim.h +
-              " px. Original layer is unchanged until Apply.",
-          );
+        requestAnimationFrame(() => {
+          if (live) refresh();
+        });
       } catch (e) {
         if (live) setError(String(e));
       }
@@ -261,11 +329,15 @@ export function RasterPaintStudio({
     return () => {
       live = false;
       engine.current = null;
+      stackRef.current = null;
     };
   }, []);
   useEffect(() => {
     if (ready) refresh();
   }, [ready]);
+  const commitStroke = () => {
+    dirtyRef.current = !!stackRef.current?.commitStroke() || dirtyRef.current;
+  };
   const point = (e: PointerEvent<HTMLCanvasElement>): PixelPoint => {
     const r = e.currentTarget.getBoundingClientRect(),
       s = engine.current!;
@@ -303,7 +375,14 @@ export function RasterPaintStudio({
       else if (shapes.includes(tool)) s.drawShape(d.start, d.last, d.brush);
       else if (tool === "move-selection")
         s.moveSelection(d.last.x - d.start.x, d.last.y - d.start.y);
-      dirtyRef.current = s.commit() || dirtyRef.current;
+      if (
+        autoWet &&
+        physicalTools.includes(tool) &&
+        tool !== "dry-brush" &&
+        tool !== "pigment-lift"
+      )
+        s.advanceWet(1, dryRate, diffusion);
+      commitStroke();
     }
     setSelectionDraft(null);
     refresh();
@@ -314,8 +393,16 @@ export function RasterPaintStudio({
       p = point(e);
     e.preventDefault();
     if (tool === "sample") {
-      setColor(colorHex(s.sample(p.x, p.y)));
+      const stack = stackRef.current!;
+      stack.refresh();
+      setColor(colorHex(s.sample(p.x, p.y, stack.pixels)));
       return;
+    }
+    if (!stackRef.current?.active.visible || stackRef.current.active.locked) {
+      if (!selections.includes(tool) && tool !== "wand") {
+        setError("Select a visible, unlocked paint layer.");
+        return;
+      }
     }
     if (["clone", "healing"].includes(tool) && (e.altKey || !cloneSource)) {
       setCloneSource(p);
@@ -338,6 +425,10 @@ export function RasterPaintStudio({
       secondary: pixelColor(secondary),
       targetColor: s.sample(p.x, p.y),
       tolerance,
+      water,
+      viscosity,
+      pigmentLoad,
+      grain,
     };
     if (tool === "wand") {
       s.selectColor(p, tolerance);
@@ -351,7 +442,7 @@ export function RasterPaintStudio({
     if (tool === "fill") {
       s.begin();
       s.fill(p, brush.color, tolerance, opacity);
-      dirtyRef.current = s.commit() || dirtyRef.current;
+      commitStroke();
       refresh();
       return;
     }
@@ -393,44 +484,104 @@ export function RasterPaintStudio({
   };
   const edit = (mode: Parameters<RasterSurface["filter"]>[0]) => {
     const s = engine.current;
-    if (!s) return;
+    if (
+      !s ||
+      !stackRef.current?.active.visible ||
+      stackRef.current.active.locked
+    )
+      return;
     s.begin();
     s.filter(mode, pixelColor(color));
-    dirtyRef.current = s.commit() || dirtyRef.current;
+    commitStroke();
     refresh();
   };
   const undo = () => {
-    engine.current?.undo();
+    if (drag.current) cancel();
+    stackRef.current?.undo();
+    setCloneSource(undefined);
     refresh();
   };
   const redo = () => {
-    engine.current?.redo();
+    if (drag.current) cancel();
+    stackRef.current?.redo();
+    setCloneSource(undefined);
     refresh();
   };
+  const layerAction = (
+    fn: (stack: RasterLayerStack) => void,
+    modified = true,
+  ) => {
+    try {
+      finish();
+      const stack = stackRef.current;
+      if (!stack) return;
+      fn(stack);
+      setCloneSource(undefined);
+      if (modified) dirtyRef.current = true;
+      setError("");
+      refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+  const wetAction = (dry: boolean) => {
+    const stack = stackRef.current;
+    if (!stack || stack.active.locked || !stack.active.visible) return;
+    finish();
+    const s = stack.active.surface;
+    s.begin();
+    try {
+      if (dry) s.dryPaint();
+      else s.advanceWet(2, dryRate, diffusion);
+      commitStroke();
+      refresh();
+    } catch (e) {
+      s.cancel();
+      setError(String(e));
+      refresh();
+    }
+  };
+  async function importLayer(f: File) {
+    try {
+      if (!stackRef.current?.canAdd) throw Error("Raster layer limit reached");
+      if (f.size > 4_000_000) throw Error("Image exceeds 4 MB");
+      const data = bytesDataUrl(new Uint8Array(await f.arrayBuffer())),
+        stack = stackRef.current;
+      if (!stack) return;
+      const pixels = await decodePixels(data, stack.width, stack.height, true);
+      if (stackRef.current !== stack) return;
+      layerAction((s) =>
+        s.add(f.name, new RasterSurface(s.width, s.height, pixels)),
+      );
+    } catch (e) {
+      setError(String(e));
+    }
+  }
   function save() {
     try {
-      const c = canvas.current;
-      if (!c || !engine.current) throw Error("Paint layer unavailable");
+      const stack = stackRef.current;
+      if (!stack) throw Error("Paint stack unavailable");
       finish();
-      const data = c.toDataURL("image/png");
-      if (!validateImageData(data))
-        throw Error(
-          "PNG exceeds embedded image budget; reduce the surface or simplify pixels.",
-        );
+      stack.refresh();
+      const data = encodePixels(stack.pixels, stack.width, stack.height),
+        rasterStack = stack.encode();
       const s = layer
-        ? { ...layer, imageData: data }
+        ? { ...layer, imageData: data, rasterStack }
         : {
             ...shape("image", 0, 0, board.width, board.height),
             name: "Raster paint",
             fill: solid("none"),
             stroke: "none",
             imageData: data,
+            rasterStack,
           };
       apply(s);
     } catch (e) {
       setError(String(e));
     }
   }
+  const stack = stackRef.current,
+    active = stack?.active;
   const s = engine.current,
     outline = selectionDraft ? null : s?.selectionOutline(),
     sel = selectionDraft
@@ -465,19 +616,24 @@ export function RasterPaintStudio({
         <div className="paint-top">
           <span>
             {s
-              ? s.width + " × " + s.height + " px · RGBA8"
+              ? s.width +
+                " × " +
+                s.height +
+                " px · RGBA8 · " +
+                stack?.layers.length +
+                " layer(s)"
               : "Loading surface…"}
           </span>
           <button
             title="Undo raster edit"
-            disabled={!s?.canUndo}
+            disabled={!stack?.canUndo}
             onClick={undo}
           >
             <Undo2 size={16} />
           </button>
           <button
             title="Redo raster edit"
-            disabled={!s?.canRedo}
+            disabled={!stack?.canRedo}
             onClick={redo}
           >
             <Redo2 size={16} />
@@ -691,6 +847,66 @@ export function RasterPaintStudio({
             {tool === "select" && (
               <small>Drag a rectangle to limit subsequent pixel edits.</small>
             )}
+            {physicalTools.includes(tool) && (
+              <>
+                <h3>Physical paint</h3>
+                {(
+                  [
+                    ["Water", water, setWater],
+                    ["Viscosity", viscosity, setViscosity],
+                    ["Pigment load", pigmentLoad, setPigmentLoad],
+                    ["Paper grain", grain, setGrain],
+                    ["Diffusion", diffusion, setDiffusion],
+                    ["Drying", dryRate, setDryRate],
+                  ] as const
+                ).map(([label, value, set]) => (
+                  <label key={label} className="paint-slider">
+                    <span>
+                      {label}
+                      <b>{Math.round(value * 100)}%</b>
+                    </span>
+                    <input
+                      aria-label={label}
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={value}
+                      onChange={(e) => set(+e.target.value)}
+                    />
+                  </label>
+                ))}
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={autoWet}
+                    onChange={(e) => setAutoWet(e.target.checked)}
+                  />{" "}
+                  Simulate after stroke
+                </label>
+              </>
+            )}
+            {s?.hasMaterial && (
+              <>
+                <div className="paint-adjustments">
+                  <button
+                    disabled={active?.locked || !active?.visible}
+                    onClick={() => wetAction(false)}
+                  >
+                    <Waves size={14} /> Simulate wet paint
+                  </button>
+                  <button
+                    disabled={active?.locked || !active?.visible}
+                    onClick={() => wetAction(true)}
+                  >
+                    <Flame size={14} /> Dry paint
+                  </button>
+                </div>
+                <small>
+                  Water and pigment thickness are stored with the layer.
+                </small>
+              </>
+            )}
             <h3>Image adjustments</h3>
             <div className="paint-adjustments">
               {(
@@ -709,10 +925,197 @@ export function RasterPaintStudio({
               ))}
             </div>
           </aside>
+          <aside className="paint-layers" aria-label="Raster layer stack">
+            <div className="paint-layer-header">
+              <h3>
+                <Layers size={16} /> Layers
+              </h3>
+              <button
+                title="Add raster layer"
+                aria-label="Add raster layer"
+                disabled={!stack?.canAdd}
+                onClick={() => layerAction((s) => s.add())}
+              >
+                <Plus size={16} />
+              </button>
+              <button
+                title="Import raster layer"
+                aria-label="Import raster layer"
+                disabled={!stack?.canAdd}
+                onClick={() => layerFile.current?.click()}
+              >
+                <Upload size={15} />
+              </button>
+              <input
+                type="file"
+                ref={layerFile}
+                accept=".png,.jpg,.jpeg,.webp,.gif"
+                hidden
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void importLayer(f);
+                  e.target.value = "";
+                }}
+              />
+            </div>
+            <div className="paint-layer-list">
+              {stack?.layers
+                .slice()
+                .reverse()
+                .map((l) => (
+                  <div
+                    key={l.id}
+                    className={
+                      "paint-layer-row " + (l.id === active?.id ? "active" : "")
+                    }
+                  >
+                    <button
+                      aria-label={(l.visible ? "Hide " : "Show ") + l.name}
+                      title={l.visible ? "Hide layer" : "Show layer"}
+                      onClick={() =>
+                        layerAction((s) =>
+                          s.patch(l.id, { visible: !l.visible }),
+                        )
+                      }
+                    >
+                      {l.visible ? <Eye size={16} /> : <EyeOff size={16} />}
+                    </button>
+                    <button
+                      className="paint-layer-name"
+                      aria-label={"Select raster layer " + l.name}
+                      aria-pressed={l.id === active?.id}
+                      onClick={() => layerAction((s) => s.select(l.id), false)}
+                    >
+                      <span>{l.name}</span>
+                      <small>
+                        {l.blend} · {Math.round(l.opacity * 100)}%
+                      </small>
+                    </button>
+                    <button
+                      aria-label={(l.locked ? "Unlock " : "Lock ") + l.name}
+                      title={l.locked ? "Unlock layer" : "Lock layer"}
+                      onClick={() =>
+                        layerAction((s) => s.patch(l.id, { locked: !l.locked }))
+                      }
+                    >
+                      {l.locked ? <Lock size={15} /> : <Unlock size={15} />}
+                    </button>
+                  </div>
+                ))}
+            </div>
+            {active && stack && (
+              <>
+                <label>
+                  Layer name
+                  <input
+                    key={active.id + active.name}
+                    aria-label="Raster layer name"
+                    defaultValue={active.name}
+                    maxLength={200}
+                    onBlur={(e) =>
+                      layerAction((s) =>
+                        s.patch(active.id, { name: e.target.value }),
+                      )
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") e.currentTarget.blur();
+                    }}
+                  />
+                </label>
+                <label>
+                  Blend mode
+                  <select
+                    aria-label="Raster layer blend"
+                    value={active.blend}
+                    onChange={(e) =>
+                      layerAction((s) =>
+                        s.patch(active.id, {
+                          blend: e.target.value as typeof active.blend,
+                        }),
+                      )
+                    }
+                  >
+                    {rasterBlendModes.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {mode}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Layer opacity <b>{Math.round(active.opacity * 100)}%</b>
+                  <input
+                    aria-label="Raster layer opacity"
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={active.opacity}
+                    onChange={(e) =>
+                      layerAction((s) =>
+                        s.patch(active.id, { opacity: +e.target.value }),
+                      )
+                    }
+                  />
+                </label>
+                <div className="paint-layer-actions">
+                  <button
+                    title="Move layer up"
+                    aria-label="Move layer up"
+                    disabled={stack.layers.at(-1)?.id === active.id}
+                    onClick={() => layerAction((s) => s.reorder(1))}
+                  >
+                    <ArrowUp size={16} />
+                  </button>
+                  <button
+                    title="Move layer down"
+                    aria-label="Move layer down"
+                    disabled={stack.layers[0]?.id === active.id}
+                    onClick={() => layerAction((s) => s.reorder(-1))}
+                  >
+                    <ArrowDown size={16} />
+                  </button>
+                  <button
+                    title="Duplicate raster layer"
+                    aria-label="Duplicate raster layer"
+                    disabled={!stack.canAdd}
+                    onClick={() => layerAction((s) => s.duplicate())}
+                  >
+                    <Copy size={16} />
+                  </button>
+                  <button
+                    title="Merge down (bakes pigment)"
+                    aria-label="Merge raster layer down"
+                    disabled={
+                      stack.layers[0]?.id === active.id || active.locked
+                    }
+                    onClick={() => layerAction((s) => s.mergeDown())}
+                  >
+                    <Merge size={16} />
+                  </button>
+                  <button
+                    title="Delete raster layer"
+                    aria-label="Delete raster layer"
+                    disabled={stack.layers.length < 2 || active.locked}
+                    onClick={() => layerAction((s) => s.remove())}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+                <small>
+                  {(stack.memoryBytes / 1048576).toFixed(1)} MiB pixel and
+                  pigment data ·{" "}
+                  {stack.canAdd
+                    ? "Layer budget available"
+                    : "Layer budget reached"}
+                </small>
+              </>
+            )}
+          </aside>
         </div>
         <div className="paint-bottom" role="status">
           {error ||
-            "Local pixel editing · changes are committed to the document only on Apply layer"}
+            "Layered pixel editing · changes and pigment maps are stored on Apply layer"}
         </div>
       </div>
     </DialogShell>

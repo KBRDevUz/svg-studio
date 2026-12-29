@@ -247,3 +247,43 @@ test("GPU unavailable falls back to an editable Canvas2D viewport", async ({
   ).toBeVisible();
   await expect(page.getByLabel("Canvas2D artwork renderer")).toBeVisible();
 });
+
+test("multilayer physical paint survives Apply and reopen", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Raster Paint Studio", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "Raster Paint Studio" });
+  const canvas = dialog.getByLabel("Editable raster canvas");
+  await expect(canvas).toBeVisible();
+  const r = (await canvas.boundingBox())!;
+  await page.mouse.click(r.x + r.width * 0.5, r.y + r.height * 0.5);
+  await dialog.getByLabel("Add raster layer").click();
+  await dialog.getByLabel("Raster layer name").fill("Wet overlay");
+  await dialog.getByLabel("Raster layer name").press("Tab");
+  await dialog
+    .getByLabel("Raster tool", { exact: true })
+    .selectOption("watercolor");
+  await page.mouse.click(r.x + r.width * 0.55, r.y + r.height * 0.5);
+  await dialog.getByLabel("Raster layer blend").selectOption("multiply");
+  await expect(
+    dialog.getByLabel("Select raster layer Wet overlay"),
+  ).toBeVisible();
+  await dialog.getByLabel("Hide Wet overlay").click();
+  await expect(dialog.getByLabel("Show Wet overlay")).toBeVisible();
+  await dialog.getByTitle("Undo raster edit").click();
+  await expect(dialog.getByLabel("Hide Wet overlay")).toBeVisible();
+  await dialog.getByRole("button", { name: "Apply layer" }).click();
+  await page
+    .getByRole("button", { name: "Raster Paint Studio", exact: true })
+    .click();
+  const reopened = page.getByRole("dialog", { name: "Edit raster layer" });
+  await expect(
+    reopened.getByLabel("Select raster layer Wet overlay"),
+  ).toBeVisible();
+  await expect(reopened.getByLabel("Raster layer blend")).toHaveValue(
+    "multiply",
+  );
+});

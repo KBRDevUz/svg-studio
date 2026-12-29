@@ -1,4 +1,6 @@
-import { linkImportedInstance } from "./components";
+import { decodeConstraints } from "./sketchConstraints";
+import { validateRasterStack } from "./rasterStack";
+import { materializeComponent, linkImportedInstance } from "./components";
 import type { ComponentDefinition } from "./model";
 import { unzipSync, strFromU8 } from "fflate";
 import {
@@ -284,6 +286,25 @@ export function importSketch(
   let objects = 0,
     embedded = 0;
   const imageCache = new Map<string, string>();
+  function embeddedImage(ref: string) {
+    if (
+      !ref ||
+      !/^(?:images\/)?[^/\\]+$/.test(ref) ||
+      ref === "." ||
+      ref === ".."
+    )
+      throw Error("Invalid bitmap reference");
+    const path = ref.startsWith("images/") ? ref : "images/" + ref;
+    const cached = imageCache.get(path);
+    if (cached) return cached;
+    const file = files[path];
+    if (!file) throw Error("Missing embedded bitmap");
+    embedded += file.length;
+    if (embedded > 20_000_000) throw Error("Document image budget exceeded");
+    const data = bytesDataUrl(file);
+    imageCache.set(path, data);
+    return data;
+  }
   function paint(layer: J, name: string): Paint {
     const style = rec(layer.style),
       fills = arr(style.fills)
@@ -433,10 +454,14 @@ export function importSketch(
     overrides: Map<string, unknown> = new Map(),
   ) {
     let mask: MultiPolygon | undefined;
+    let maskAlpha = 1;
     for (const value of values) {
       const l = rec(value),
         name = str(l.name, "Layer");
-      if (l.shouldBreakMaskChain === true) mask = undefined;
+      if (l.shouldBreakMaskChain === true) {
+        mask = undefined;
+        maskAlpha = 1;
+      }
       const start = board.objects.length;
       walk(
         value,
@@ -452,28 +477,55 @@ export function importSketch(
         for (let i = start; i < board.objects.length; i++)
           try {
             board.objects[i] = clipToRegion(board.objects[i], mask);
+            if (maskAlpha !== 1) board.objects[i].opacity *= maskAlpha;
           } catch (e) {
             note("partial", name, "Outline clipping failed: " + String(e));
           }
       }
       if (l.hasClippingMask === true) {
-        if (num(l.clippingMaskMode) !== 0) {
-          note(
-            "partial",
-            name,
-            "Alpha mask not supported; mask chain left unclipped.",
-          );
-          mask = undefined;
-          continue;
-        }
         const leaves = board.objects.slice(start);
+        maskAlpha = 1;
+        const alpha = num(l.clippingMaskMode) !== 0;
+        if (alpha) {
+          const source = leaves[0];
+          if (
+            leaves.length !== 1 ||
+            !source ||
+            source.hidden ||
+            source.kind === "image" ||
+            source.kind === "text" ||
+            source.fill.kind !== "solid" ||
+            source.fill.color === "none" ||
+            (source.stroke !== "none" && source.strokeWidth > 0) ||
+            source.appearance?.blur ||
+            source.appearance?.shadow
+          ) {
+            note(
+              "partial",
+              name,
+              "Variable-alpha/complex mask not supported; mask chain left unclipped.",
+            );
+            mask = undefined;
+            continue;
+          }
+          // Parent/group opacity has already been applied to both leaves; don't
+          // multiply it twice when snapshotting a uniform-alpha mask.
+          maskAlpha = clamp(
+            (parentOpacity > 0 ? source.opacity / parentOpacity : 0) *
+              (source.appearance?.fillOpacity ?? 1),
+            0,
+            1,
+          );
+        }
         if (leaves.length === 1 && !leaves[0].hidden) {
           try {
             mask = maskRegions(leaves[0]);
             note(
               "partial",
               name,
-              "Outline mask retained as editable source and per-layer clipped geometry; live mask linkage is not retained.",
+              alpha
+                ? "Uniform alpha mask retained as outline geometry and multiplied opacity; live mask linkage is not retained."
+                : "Outline mask retained as editable source and per-layer clipped geometry; live mask linkage is not retained.",
             );
           } catch (e) {
             mask = undefined;
@@ -557,12 +609,6 @@ export function importSketch(
         scaleX = f.w / m.w,
         scaleY = f.h / m.h,
         scale = Math.min(scaleX, scaleY);
-      if (Math.abs(scaleX - scaleY) > 0.001)
-        note(
-          "partial",
-          name,
-          "Nonuniform symbol scale fitted uniformly; responsive constraints not converted.",
-        );
       const group = { id: uid(), name: name.slice(0, 200) },
         local = new Map<string, unknown>();
       for (const [k, v] of overrides)
@@ -590,6 +636,110 @@ export function importSketch(
             "Unsupported symbol override: " + key.slice(0, 100),
           );
       }
+      const masterChildren = arr(master.layers).map(rec);
+      const directResize =
+        !chain.length &&
+        Math.abs(here.angle) < 0.0001 &&
+        (here.flip ?? 1) === 1 &&
+        (here.scale ?? 1) === 1 &&
+        (Math.abs(scaleX - 1) > 0.001 || Math.abs(scaleY - 1) > 0.001) &&
+        masterChildren.length > 0 &&
+        masterChildren.length <= 512 &&
+        masterChildren.every(
+          (ch) =>
+            ["rectangle", "oval", "bitmap"].includes(str(ch._class)) &&
+            !ch.hasClippingMask &&
+            !num(ch.rotation) &&
+            decodeConstraints(ch.resizingConstraint ?? 63),
+        );
+      if (directResize) {
+        const temp: Board = {
+          id: uid(),
+          name,
+          width: m.w,
+          height: m.h,
+          objects: [],
+        };
+        walkSiblings(
+          masterChildren,
+          temp,
+          origin,
+          [...groups, group],
+          depth + 1,
+          opacity,
+          [...chain, symbolId],
+          local,
+        );
+        if (temp.objects.length === masterChildren.length) {
+          const constraints = Object.fromEntries(
+            temp.objects.map((o, i) => [
+              o.id,
+              decodeConstraints(masterChildren[i].resizingConstraint ?? 63)!,
+            ]),
+          );
+          const variant = {
+            id: uid(),
+            name,
+            width: m.w,
+            height: m.h,
+            objects: temp.objects,
+            constraints,
+          };
+          const component = { id: uid(), name, variants: [variant] };
+          const leaves = materializeComponent(
+            component,
+            variant,
+            here.x,
+            here.y,
+            f.w,
+            f.h,
+            group.id,
+          ).map((o, i) => ({
+            ...o,
+            component: undefined,
+            groupPath: [...groups, group],
+            // Native resizing does not uniformly scale border width, corner radius or type.
+            strokeWidth: temp.objects[i].strokeWidth,
+            radius: temp.objects[i].radius,
+            hidden: o.hidden || !visible,
+            locked: o.locked || layer.isLocked === true,
+          }));
+          board.objects.push(...leaves);
+          if (!indexingMasters)
+            linked.push({
+              symbolId,
+              board,
+              leaves,
+              name,
+              x: here.x,
+              y: here.y,
+              w: f.w,
+              h: f.h,
+              instanceId: group.id,
+            });
+          return;
+        }
+        // Unsupported direct children are retained, rather than walked twice.
+        board.objects.push(
+          ...temp.objects.map((o) => ({
+            ...o,
+            x: o.x + here.x,
+            y: o.y + here.y,
+          })),
+        );
+        note(
+          "partial",
+          name,
+          "Incomplete symbol resize retained as editable layers.",
+        );
+        return;
+      }
+      if (Math.abs(scaleX - scaleY) > 0.001)
+        note(
+          "partial",
+          name,
+          "Complex nonuniform symbol fitted uniformly; native responsive layout is not fully representable.",
+        );
       const centerOffset = transformPoint(
         here,
         (f.w - m.w * scale) / 2,
@@ -967,21 +1117,9 @@ export function importSketch(
         }
       }
     } else if (cls === "bitmap") {
-      const ref = str(rec(overrides.get(lid + "_image") ?? layer.image)._ref),
-        file = files[ref] ?? files["images/" + ref];
-      if (!file) {
-        note("unsupported", name, "Missing embedded bitmap");
-        return;
-      }
+      const ref = str(rec(overrides.get(lid + "_image") ?? layer.image)._ref);
       try {
-        let imageData = imageCache.get(ref);
-        if (!imageData) {
-          embedded += file.length;
-          if (embedded > 10_000_000)
-            throw Error("Document image budget exceeded");
-          imageData = bytesDataUrl(file);
-          imageCache.set(ref, imageData);
-        }
+        const imageData = embeddedImage(ref);
         s = {
           ...shape(
             "image",
@@ -993,6 +1131,41 @@ export function importSketch(
           imageData,
           fill: solid("none"),
         };
+        const metadata = rec(rec(layer.userInfo)["uz.kbrdev.svgstudio.raster"]);
+        if (!overrides.has(lid + "_image") && metadata.compositeRef === ref) {
+          try {
+            const { compositeRef, layers, ...stack } = metadata;
+            const restored = {
+              ...stack,
+              layers: arr(layers)
+                .slice(0, 13)
+                .map((item) => {
+                  const { imageRef, materialRef, ...data } = rec(item);
+                  return {
+                    ...data,
+                    imageData: embeddedImage(str(imageRef)),
+                    ...(materialRef
+                      ? { materialData: embeddedImage(str(materialRef)) }
+                      : {}),
+                  };
+                }),
+            };
+            if (!validateRasterStack(restored))
+              throw Error("Invalid raster layer metadata");
+            s.rasterStack = restored;
+            note(
+              "info",
+              name,
+              "Editable raster layers and paint material restored.",
+            );
+          } catch (e) {
+            note(
+              "partial",
+              name,
+              "Paint stack metadata unavailable; composite bitmap retained.",
+            );
+          }
+        }
       } catch (e) {
         note("unsupported", name, String(e));
         return;
@@ -1157,6 +1330,26 @@ export function importSketch(
       constraints:
         undefined as import("./model").ComponentVariant["constraints"],
     };
+    const children = arr(master.layers).map(rec);
+    if (
+      children.length === v.objects.length &&
+      children.every(
+        (ch) =>
+          !["group", "shapeGroup", "symbolInstance"].includes(str(ch._class)),
+      )
+    ) {
+      children.forEach((ch, i) => {
+        const c = decodeConstraints(ch.resizingConstraint ?? 63);
+        if (c && (c.horizontal !== "scale" || c.vertical !== "scale"))
+          v.constraints = { ...v.constraints, [v.objects[i].id]: c };
+        else if (!c)
+          note(
+            "partial",
+            str(master.name, "Symbol"),
+            "Unsupported resizing flag combination; proportional fallback.",
+          );
+      });
+    }
     if (isTrusted) {
       const cs = rec(metadata.constraints);
       for (let i = 0; i < v.objects.length; i++) {

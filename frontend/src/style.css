@@ -2154,3 +2154,134 @@ button svg {
   border: 1px solid var(--border);
   border-radius: 5px;
 }
+
+/* Layered raster paint workspace */
+.paint-body {
+  grid-template-columns: 52px minmax(0, 1fr) 205px 222px;
+}
+.paint-layers {
+  overflow: auto;
+  min-width: 0;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-left: 1px solid var(--border);
+}
+.paint-layer-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.paint-layer-header h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  margin-right: auto;
+  font-size: 13px;
+}
+.paint-layer-header button,
+.paint-layer-actions button {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.paint-layer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow: auto;
+}
+.paint-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+}
+.paint-layer-row.active {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+}
+.paint-layer-row > button:not(.paint-layer-name) {
+  width: 25px;
+  height: 25px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.paint-layer-name {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 3px;
+}
+.paint-layer-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.paint-layer-name small {
+  font-size: 10px;
+  color: var(--muted);
+}
+.paint-layers label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  justify-content: space-between;
+}
+.paint-layers input,
+.paint-layers select {
+  width: 100%;
+  min-width: 0;
+}
+.paint-layer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.paint-layers small {
+  color: var(--muted);
+  line-height: 1.4;
+}
+@media (max-width: 1000px) {
+  .paint-body {
+    grid-template-columns: 48px minmax(0, 1fr) 190px;
+  }
+  .paint-layers {
+    grid-column: 2/-1;
+    border-top: 1px solid var(--border);
+    border-left: 0;
+    max-height: 230px;
+  }
+  .paint-layer-list {
+    max-height: 100px;
+  }
+}
+@media (max-width: 720px) {
+  .paint-body {
+    grid-template-columns: 44px minmax(0, 1fr);
+  }
+  .paint-properties {
+    grid-column: 2;
+    max-height: 220px;
+  }
+  .paint-layers {
+    grid-column: 2;
+    max-height: 220px;
+  }
+}

@@ -5,6 +5,7 @@ import { Board, Shape } from "./model";
 import { Camera, SceneIndex, drawCanvasShape } from "./renderCanvas";
 import { gpuMesh, type RendererStatus } from "./renderGpu";
 import { gradientGeometry } from "./renderStyle";
+import { BitmapCache, imageDimensions, premultiply } from "./bitmapCache";
 
 const vectorWGSL = `
 struct Camera { originViewport: vec4f, zoomPad: vec4f }
@@ -66,6 +67,24 @@ struct V { @builtin(position) pos:vec4f, @location(0) uv:vec2f }
 @group(0) @binding(0) var sampler0:sampler;
 @group(0) @binding(1) var image:texture_2d<f32>;
 @fragment fn frag(v:V)->@location(0) vec4f{return textureSample(image,sampler0,v.uv);}
+`;
+const bitmapWGSL = `
+struct Camera {originViewport:vec4f,zoomPad:vec4f}
+struct Bitmap {centerSize:vec4f,flipAngleOpacity:vec4f}
+struct V {@builtin(position) pos:vec4f,@location(0) uv:vec2f}
+@group(0) @binding(0) var<uniform> camera:Camera;
+@group(0) @binding(1) var<uniform> bitmap:Bitmap;
+@group(0) @binding(2) var bitmapSampler:sampler;
+@group(0) @binding(3) var bitmapTexture:texture_2d<f32>;
+@vertex fn vert(@builtin(vertex_index) i:u32)->V{
+ let uv=array<vec2f,6>(vec2f(0.,0.),vec2f(1.,0.),vec2f(1.,1.),vec2f(0.,0.),vec2f(1.,1.),vec2f(0.,1.))[i];
+ let p=(uv-.5)*bitmap.centerSize.zw*bitmap.flipAngleOpacity.xy;
+ let cs=cos(bitmap.flipAngleOpacity.z);let sn=sin(bitmap.flipAngleOpacity.z);
+ let world=vec2f(cs*p.x-sn*p.y,sn*p.x+cs*p.y)+bitmap.centerSize.xy;
+ let screen=(world*camera.zoomPad.x+camera.originViewport.xy)/camera.originViewport.zw;
+ return V(vec4f(screen.x*2.-1.,1.-screen.y*2.,0.,1.),uv);
+}
+@fragment fn frag(v:V)->@location(0) vec4f{return textureSample(bitmapTexture,bitmapSampler,v.uv)*bitmap.flipAngleOpacity.w;}
 `;
 const floatsPerObject = 188;
 function rgba(hex: string, opacity = 1) {
@@ -160,6 +179,127 @@ export class WebGpuRenderer {
   private failure = "";
   private inFlight = 0;
   private pendingFrame = false;
+  private bitmaps = new BitmapCache<GPUTexture>(64 * 1024 * 1024, 48, (t) =>
+    t.destroy(),
+  );
+  private pendingBitmaps = new Set<string>();
+  private failedBitmaps = new Set<string>();
+  private visibleBitmaps = new Set<string>();
+  private imageSizes = new Map<string, number>();
+  private decoding = 0;
+  private canBitmap(s: Shape) {
+    return (
+      s.kind === "image" &&
+      !!s.imageData &&
+      !s.clipRegions &&
+      !s.appearance?.shadow &&
+      !s.appearance?.blur &&
+      s.w > 0 &&
+      s.h > 0
+    );
+  }
+  private queueBitmap(key: string) {
+    if (
+      this.disposed ||
+      this.bitmaps.has(key) ||
+      this.failedBitmaps.has(key) ||
+      this.pendingBitmaps.has(key) ||
+      this.loadingBitmaps.has(key) ||
+      this.retryBitmaps.has(key)
+    )
+      return;
+    if (this.pendingBitmaps.size >= 32) return;
+    this.pendingBitmaps.add(key);
+    this.pumpBitmaps();
+  }
+  private pumpBitmaps() {
+    if (this.disposed) return;
+    // Only two concurrent decodes. Off-screen requests are dropped before decode.
+    for (const k of this.pendingBitmaps)
+      if (!this.visibleBitmaps.has(k)) this.pendingBitmaps.delete(k);
+    while (this.decoding < 2) {
+      const key = this.pendingBitmaps.values().next().value as
+        | string
+        | undefined;
+      if (!key) break;
+      this.pendingBitmaps.delete(key);
+      this.decoding++;
+      // Prevent a second frame from enqueueing the same outstanding decode.
+      this.loadingBitmaps.add(key);
+      void this.decodeBitmap(key).finally(() => {
+        this.decoding--;
+        this.loadingBitmaps.delete(key);
+        if (!this.disposed) {
+          this.invalidate();
+          this.pumpBitmaps();
+        }
+      });
+    }
+  }
+  private loadingBitmaps = new Set<string>();
+  private async decodeBitmap(key: string) {
+    let bitmap: ImageBitmap | undefined, t: GPUTexture | undefined;
+    try {
+      const header = imageDimensions(key),
+        max = this.device.limits.maxTextureDimension2D;
+      if (
+        !header ||
+        header.w < 1 ||
+        header.h < 1 ||
+        header.w > max ||
+        header.h > max ||
+        header.w * header.h > 4_194_304
+      )
+        throw Error("Bitmap exceeds GPU texture budget");
+      const m = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/.exec(key);
+      if (!m) throw Error("Invalid bitmap");
+      bitmap = await createImageBitmap(
+        new Blob([Uint8Array.from(atob(m[2]), (v) => v.charCodeAt(0))], {
+          type: m[1],
+        }),
+      );
+      if (this.disposed) return;
+      const w = bitmap.width,
+        h = bitmap.height,
+        bytes = w * h * 4;
+      if (w > max || h > max || bytes > 16 * 1024 * 1024)
+        throw Error("Decoded bitmap exceeds budget");
+      if (!this.visibleBitmaps.has(key)) return;
+      // If all cache textures are pinned, the next completed frame retries.
+      if (!this.bitmaps.reserve(bytes)) {
+        this.retryBitmaps.add(key);
+        return;
+      }
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext("2d", { willReadFrequently: true })!;
+      ctx.drawImage(bitmap, 0, 0);
+      t = this.device.createTexture({
+        size: [w, h],
+        format: "rgba8unorm",
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      this.device.queue.writeTexture(
+        { texture: t },
+        premultiply(ctx.getImageData(0, 0, w, h).data),
+        { bytesPerRow: w * 4, rowsPerImage: h },
+        [w, h],
+      );
+      this.bitmaps.insert(key, t, bytes);
+      t = undefined;
+    } catch {
+      if (!this.disposed) {
+        if (this.failedBitmaps.size >= 128)
+          this.failedBitmaps.delete(this.failedBitmaps.values().next().value!);
+        this.failedBitmaps.add(key);
+      }
+    } finally {
+      bitmap?.close();
+      t?.destroy();
+    }
+  }
+  private retryBitmaps = new Set<string>();
   private previous: RendererStatus = {
     backend: "WebGPU",
     direct: 0,
@@ -172,6 +312,7 @@ export class WebGpuRenderer {
     private context: GPUCanvasContext,
     private vector: GPURenderPipeline,
     private texture: GPURenderPipeline,
+    private bitmap: GPURenderPipeline,
     private sampler: GPUSampler,
     private invalidate: () => void,
     private onFailure: (reason: string) => void,
@@ -239,9 +380,10 @@ export class WebGpuRenderer {
           primitive: { topology: "triangle-list" },
         });
       };
-      const [vector, texture] = await Promise.all([
+      const [vector, texture, bitmap] = await Promise.all([
         make(vectorWGSL, true),
         make(textureWGSL, false),
+        make(bitmapWGSL, false),
       ]);
       return new WebGpuRenderer(
         canvas,
@@ -250,6 +392,7 @@ export class WebGpuRenderer {
         context,
         vector,
         texture,
+        bitmap,
         device.createSampler({ magFilter: "linear", minFilter: "linear" }),
         invalidate,
         onFailure,
@@ -261,6 +404,10 @@ export class WebGpuRenderer {
   }
   dispose() {
     this.disposed = true;
+    this.pendingBitmaps.clear();
+    this.retryBitmaps.clear();
+    this.visibleBitmaps.clear();
+    this.bitmaps.clear();
     this.context.unconfigure();
     this.device.destroy();
   }
@@ -303,9 +450,52 @@ export class WebGpuRenderer {
       })
       .filter((s) => s.opacity > 0);
     const geometry = draw.map((s) => webGpuGeometry(s, z));
+    // Admit a stable visible working set to avoid cache thrashing under pressure.
+    this.visibleBitmaps = new Set();
+    let admittedBytes = 0;
+    const blendScene = draw.some(
+      (s) => s.appearance?.blend && s.appearance.blend !== "normal",
+    );
+    if (!blendScene)
+      for (const s of draw) {
+        if (!this.canBitmap(s) || this.visibleBitmaps.has(s.imageData!))
+          continue;
+        const key = s.imageData!;
+        let bytes = this.imageSizes.get(key);
+        if (bytes === undefined) {
+          try {
+            const h = imageDimensions(key);
+            bytes = h && h.w > 0 && h.h > 0 ? h.w * h.h * 4 : Infinity;
+          } catch {
+            bytes = Infinity;
+          }
+          if (this.imageSizes.size >= 128)
+            this.imageSizes.delete(this.imageSizes.keys().next().value!);
+          this.imageSizes.set(key, bytes);
+        }
+        if (
+          bytes > 16 * 1024 * 1024 ||
+          admittedBytes + bytes > this.bitmaps.limit ||
+          this.visibleBitmaps.size >= 48
+        )
+          continue;
+        this.visibleBitmaps.add(key);
+        admittedBytes += bytes;
+      }
+    const pins: string[] = [],
+      bitmapTextures = draw.map((s) => {
+        if (!this.canBitmap(s) || !this.visibleBitmaps.has(s.imageData!))
+          return undefined;
+        const key = s.imageData!,
+          t = this.bitmaps.pin(key);
+        if (t) pins.push(key);
+        else this.queueBitmap(key);
+        return t;
+      });
+    const cpu = draw.map((_, i) => !geometry[i] && !bitmapTextures[i]);
     let rasterRuns = 0;
-    geometry.forEach((g, i) => {
-      if (!g && (i === 0 || geometry[i - 1])) rasterRuns++;
+    cpu.forEach((r, i) => {
+      if (r && (i === 0 || !cpu[i - 1])) rasterRuns++;
     });
     const allRaster =
       draw.some(
@@ -390,7 +580,8 @@ export class WebGpuRenderer {
       pass.draw(3);
     };
     let direct = 0,
-      raster = 0;
+      raster = 0,
+      directBitmaps = 0;
     try {
       clear();
       c.globalAlpha = b.backgroundOpacity ?? 1;
@@ -432,8 +623,43 @@ export class WebGpuRenderer {
           GPUBufferUsage.UNIFORM,
         );
         for (let i = 0; i < draw.length; ) {
+          if (bitmapTextures[i]) {
+            const s = draw[i],
+              t = bitmapTextures[i]!;
+            const u = buffer(
+              new Float32Array([
+                s.x + s.w / 2,
+                s.y + s.h / 2,
+                s.w,
+                s.h,
+                s.appearance?.flipX ? -1 : 1,
+                s.appearance?.flipY ? -1 : 1,
+                (s.rotation * Math.PI) / 180,
+                s.opacity,
+              ]),
+              GPUBufferUsage.UNIFORM,
+            );
+            pass.setPipeline(this.bitmap);
+            pass.setBindGroup(
+              0,
+              d.createBindGroup({
+                layout: this.bitmap.getBindGroupLayout(0),
+                entries: [
+                  { binding: 0, resource: { buffer: cam } },
+                  { binding: 1, resource: { buffer: u } },
+                  { binding: 2, resource: this.sampler },
+                  { binding: 3, resource: t.createView() },
+                ],
+              }),
+            );
+            pass.draw(6);
+            i++;
+            direct++;
+            directBitmaps++;
+            continue;
+          }
           if (!geometry[i]) {
-            while (i < draw.length && !geometry[i]) {
+            while (i < draw.length && cpu[i]) {
               drawCanvasShape(c, draw[i++], onReady);
               raster++;
             }
@@ -484,6 +710,11 @@ export class WebGpuRenderer {
         () => {
           this.inFlight--;
           for (const r of resources) r.destroy();
+          for (const k of pins) this.bitmaps.unpin(k);
+          if (this.retryBitmaps.size && !this.disposed) {
+            this.retryBitmaps.clear();
+            this.invalidate();
+          }
           if (this.pendingFrame && !this.disposed) {
             this.pendingFrame = false;
             this.invalidate();
@@ -492,6 +723,11 @@ export class WebGpuRenderer {
         () => {
           this.inFlight--;
           for (const r of resources) r.destroy();
+          for (const k of pins) this.bitmaps.unpin(k);
+          if (this.retryBitmaps.size && !this.disposed) {
+            this.retryBitmaps.clear();
+            this.invalidate();
+          }
           if (this.pendingFrame && !this.disposed) {
             this.pendingFrame = false;
             this.invalidate();
@@ -502,6 +738,10 @@ export class WebGpuRenderer {
         backend: "WebGPU",
         direct,
         raster,
+        textureCache: this.bitmaps.stats(
+          this.pendingBitmaps.size + this.decoding,
+          directBitmaps,
+        ),
         ...(allRaster
           ? { reason: "Complex scene composited through Canvas2D" }
           : {}),
@@ -509,6 +749,7 @@ export class WebGpuRenderer {
       return this.previous;
     } catch (e) {
       for (const r of resources) r.destroy();
+      for (const k of pins) this.bitmaps.unpin(k);
       throw e;
     }
   }

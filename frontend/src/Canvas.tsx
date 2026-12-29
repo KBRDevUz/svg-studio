@@ -717,6 +717,16 @@ export function Canvas({
           }}
           data-direct={gpuStatus?.backend === "WebGPU" ? gpuStatus.direct : 0}
           data-raster={gpuStatus?.backend === "WebGPU" ? gpuStatus.raster : 0}
+          data-bitmap-direct={gpuStatus?.textureCache?.directBitmaps ?? 0}
+          data-texture-entries={gpuStatus?.textureCache?.entries ?? 0}
+          data-texture-uploads={gpuStatus?.textureCache?.uploads ?? 0}
+          data-texture-hits={gpuStatus?.textureCache?.hits ?? 0}
+          data-texture-bytes={gpuStatus?.textureCache?.bytes ?? 0}
+          title={
+            gpuStatus?.textureCache
+              ? `WebGPU bitmap cache · ${gpuStatus.textureCache.entries} textures · ${(gpuStatus.textureCache.bytes / 1048576).toFixed(1)} MiB · ${gpuStatus.textureCache.hits} hits`
+              : undefined
+          }
         />
       )}
       {renderer !== "svg" && (

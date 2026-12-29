@@ -11,13 +11,13 @@ This matrix tracks the 32-section product brief. "Partial" means a real implemen
 | 5 Vector engine | Partial | Exact curve topology, offset, stroke outline, alpha/live masks (outline clip geometry implemented), live boolean groups and precision transforms. |
 | 6 30+ vector tools | Partial | Complete requested tool catalog, knife/scissor workflows and precision/interaction QA. |
 | 7 40+ brushes | 48 procedural presets | Physical paint, imported custom tip assets, dynamics, advanced stroke editing and realistic stylus QA. |
-| 8 30+ paint tools | Partial | 38 real RGBA8 tools, freeform/elliptical/wand masks, selected-pixel move and tile undo/redo implemented; full raster layer compositing, advanced masks, pressure-device QA and physical paint remain. |
+| 8 30+ paint tools | Partial | 45 real RGBA8 tools, freeform/elliptical/wand masks, selected-pixel move, multilayer compositing, 12 blend modes and material-aware approximate wet-pigment simulation implemented; advanced masks, pressure-device QA, accurate fluid/pigment physical modeling remain. |
 | 9 Color management | Partial | ICC, calibrated CMYK, spot/process colors, soft proof, print workflows and color history. |
 | 10 Gradient/material | Partial | Mesh/conic gradients, advanced editing, procedural materials and effects. |
 | 11 Typography | Partial | Rich text ranges implemented; professional font management, shaping, text-on-path, advanced layout and typography remain. |
 | 12 Objects/layers | Partial | Outline clipping and basic blend modes implemented; independent group transforms, alpha/live masks, dependencies and constraints remain. |
 | 13 Animation | Partial | Full channel set, curves editor, motion paths, markers, loops, visibility, audio/video and export parity. |
-| 14 Sketch | Partial, high priority | Editable ZIP writer, pinned v146 schema, outline masks, shared style export references, nested overrides, mixed runs and asset deduplication implemented; real fixture matrix, native Sketch open, supported native live symbols and custom variant metadata implemented; alpha masks, advanced transformed instances/overrides and full multi-version fidelity remain. |
+| 14 Sketch | Partial, high priority | Editable ZIP writer, pinned v146 schema, outline masks, shared style export references, nested overrides, mixed runs and asset deduplication implemented; real fixture matrix, native Sketch open, native live symbols, simple responsive resize, bitmap/shared layer style overrides, uniform alpha mask snapshots and raster stack metadata implemented; variable alpha masks, advanced transformed instances/overrides and full multi-version fidelity remain. |
 | 15 Import/export | Partial | SVG/PNG artboard batch ZIP implemented; PDF, vector interchange, optimized SVG, animated formats and video remain. |
 | 16 Asset/icon studio | Partial | Local reusable assets and style library implemented; linked component library implemented; icon export and advanced management remain. |
 | 17 AI infrastructure | Partial | Live API tests, secure OS vault, custom structured provider support, multimodal workflows, advanced history. |
@@ -27,7 +27,7 @@ This matrix tracks the 32-section product brief. "Partial" means a real implemen
 | 21 Components/design systems | Partial | Local tokens, live masters/instances, variants, overrides, master updates and five responsive constraint modes per axis implemented; nested dependency graph, automatic layout and richer instance editing remain. |
 | 22 Workflow | Partial | Command palette and project presets implemented; keyboard configuration, batch automation and guides remain. |
 | 23 Cloud/collaboration | Open/optional | Identity, sync, conflict resolution, shared editing and privacy design. |
-| 24 Performance | Partial | Canvas2D spatial index, WebGL2 shaders, native bitmap texture cache and ordered fallback implemented; WGSL WebGPU batches supported vectors with ordered raster fallback; physical GPU stress/driver matrix, native WebGPU bitmap cache, advanced batching and benchmarks remain. |
+| 24 Performance | Partial | Canvas2D spatial index, WebGL2 shaders, native bitmap texture cache and ordered fallback implemented; WGSL WebGPU batches supported vectors and caches native bitmap textures with pinned LRU budgets and ordered fallback; physical GPU stress/driver matrix, advanced batching and large-scene benchmarks remain. |
 | 25 Security/integrity | Partial | Further adversarial imports, native storage safety, key vault, dependency review and fuzzing. |
 | 26 Accessibility | Partial | Keyboard-only, screen readers, contrast, touch and usability tests. |
 | 27 QA | Partial | Unit/browser/Rust regressions exist; expand fixtures, visual regression, cross-platform runtime and install/uninstall smoke. |
