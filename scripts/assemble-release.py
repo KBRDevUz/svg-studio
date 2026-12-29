@@ -10,17 +10,26 @@ SOURCE, DEST = map(pathlib.Path, sys.argv[1:])
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEST.mkdir(parents=True, exist_ok=False)
 BUNDLES = {
-    "windows-x64": ("exe", "msi"),
-    "linux-x64": ("deb", "rpm", "AppImage"),
-    "macos-arm64": ("dmg",),
-    "macos-x64": ("dmg",),
+    "windows-x64": {
+        "exe": f"SVG Studio_{VERSION}_x64-setup.exe",
+        "msi": f"SVG Studio_{VERSION}_x64_en-US.msi",
+    },
+    "linux-x64": {
+        "deb": f"SVG Studio_{VERSION}_amd64.deb",
+        "rpm": f"SVG Studio-{VERSION}-1.x86_64.rpm",
+        "AppImage": f"SVG Studio_{VERSION}_amd64.AppImage",
+    },
+    "macos-arm64": {"dmg": f"SVG Studio_{VERSION}_aarch64.dmg"},
+    "macos-x64": {"dmg": f"SVG Studio_{VERSION}_x64.dmg"},
 }
-for platform, extensions in BUNDLES.items():
+for platform, packages in BUNDLES.items():
     folder = SOURCE / f"svg-studio-{platform}"
-    for extension in extensions:
-        files = [p for p in folder.rglob(f"*.{extension}") if p.is_file()]
+    for extension, original_name in packages.items():
+        # Tauri may cache linuxdeploy AppImages under bundle/appimage/tools.
+        # Select the exact versioned application bundle, never helper tools.
+        files = [p for p in folder.rglob(original_name) if p.is_file() and p.name == original_name]
         if len(files) != 1 or files[0].stat().st_size == 0:
-            raise ValueError(f"Expected one nonempty {platform} .{extension} package: {files}")
+            raise ValueError(f"Expected one nonempty {platform} {original_name} package: {files}")
         suffix = "-setup" if platform == "windows-x64" and extension == "exe" else ""
         shutil.copyfile(files[0], DEST / f"SVG-Studio-{VERSION}-{platform}{suffix}.{extension}")
 
