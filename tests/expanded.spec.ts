@@ -4,15 +4,13 @@ test("nested grouping and boolean geometry remain undoable", async ({
   page,
 }) => {
   await page.goto("/");
-  await page
-    .locator("input[type=file]")
-    .setInputFiles({
-      name: "geometry.svg",
-      mimeType: "image/svg+xml",
-      buffer: Buffer.from(
-        '<svg xmlns="http://www.w3.org/2000/svg" width="500" height="300"><rect id="back" x="10" y="20" width="100" height="80" fill="#f00"/><rect id="front" x="50" y="30" width="100" height="80" fill="#00f"/></svg>',
-      ),
-    });
+  await page.locator("input[type=file]").setInputFiles({
+    name: "geometry.svg",
+    mimeType: "image/svg+xml",
+    buffer: Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="500" height="300"><rect id="back" x="10" y="20" width="100" height="80" fill="#f00"/><rect id="front" x="50" y="30" width="100" height="80" fill="#00f"/></svg>',
+    ),
+  });
   await page.locator(".layer-name").filter({ hasText: "back" }).click();
   await page
     .locator(".layer-name")
@@ -163,22 +161,27 @@ function fixture() {
 test("real Wasm plugin worker proposes changes, only applied after approval", async ({
   page,
 }) => {
-  page.on("dialog", (d) => d.accept());
   await page.goto("/");
   await page.getByRole("button", { name: "Plugins", exact: true }).click();
   await page
     .getByRole("button", { name: "Plugin Studio", exact: true })
     .click();
   const studio = page.getByRole("dialog", { name: "Plugin Studio" });
-  await studio
-    .locator("input[type=file]")
-    .setInputFiles({
-      name: "qa.svgplugin",
-      mimeType: "application/zip",
-      buffer: Buffer.from(fixture()),
-    });
+  await studio.locator("input[type=file]").setInputFiles({
+    name: "qa.svgplugin",
+    mimeType: "application/zip",
+    buffer: Buffer.from(fixture()),
+  });
+  await page
+    .getByRole("dialog", { name: "Confirm action" })
+    .getByRole("button", { name: "Continue" })
+    .click();
   await studio.getByRole("button", { name: "Enable for session" }).click();
   await studio.getByRole("button", { name: "Run with approval" }).click();
+  await page
+    .getByRole("dialog", { name: "Confirm action" })
+    .getByRole("button", { name: "Continue" })
+    .click();
   await expect(
     studio.getByText("Validated proposal. Review before applying."),
   ).toBeVisible();

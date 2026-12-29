@@ -1,3 +1,5 @@
+import { FontLibrary } from "./FontLibrary";
+import { StudioSelect, StudioColor } from "./StudioControls";
 import { useState } from "react";
 import { gradientGeometry } from "./renderStyle";
 import { ChevronDown, Plus, Minus, Diamond } from "lucide-react";
@@ -86,7 +88,7 @@ function Color({
 }) {
   return (
     <div className="color-field">
-      <input
+      <StudioColor
         type="color"
         title={label}
         aria-label={label}
@@ -339,7 +341,7 @@ export function Inspector({
           </div>
         </Section>
         <Section title="Fill">
-          <select
+          <StudioSelect
             className="wide"
             aria-label="Fill type"
             value={f.kind}
@@ -348,7 +350,7 @@ export function Inspector({
             <option value="solid">Solid color</option>
             <option value="linear">Linear gradient</option>
             <option value="radial">Radial gradient</option>
-          </select>
+          </StudioSelect>
           {f.kind === "solid" ? (
             <Color
               value={f.color}
@@ -492,7 +494,7 @@ export function Inspector({
           <div className="field-grid">
             <label className="field-label">
               Cap
-              <select
+              <StudioSelect
                 aria-label="Line cap"
                 value={a.cap ?? "butt"}
                 onChange={(e) =>
@@ -502,11 +504,11 @@ export function Inspector({
                 <option>butt</option>
                 <option>round</option>
                 <option>square</option>
-              </select>
+              </StudioSelect>
             </label>
             <label className="field-label">
               Join
-              <select
+              <StudioSelect
                 aria-label="Line join"
                 value={a.join ?? "miter"}
                 onChange={(e) =>
@@ -516,12 +518,12 @@ export function Inspector({
                 <option>miter</option>
                 <option>round</option>
                 <option>bevel</option>
-              </select>
+              </StudioSelect>
             </label>
           </div>
           <label className="field-label">
             Dash pattern
-            <select
+            <StudioSelect
               aria-label="Stroke dash"
               value={JSON.stringify(a.dash ?? [])}
               onChange={(e) => appearance({ dash: JSON.parse(e.target.value) })}
@@ -538,7 +540,7 @@ export function Inspector({
                     Imported pattern
                   </option>
                 )}
-            </select>
+            </StudioSelect>
           </label>
         </Section>
         <Section
@@ -547,7 +549,7 @@ export function Inspector({
         >
           <label className="field-label">
             Blend mode
-            <select
+            <StudioSelect
               aria-label="Blend mode"
               value={a.blend ?? "normal"}
               onChange={(e) =>
@@ -557,7 +559,7 @@ export function Inspector({
               {blendModes.map((mode) => (
                 <option key={mode}>{mode}</option>
               ))}
-            </select>
+            </StudioSelect>
           </label>
           <Field
             label="Gaussian blur"
@@ -735,42 +737,13 @@ export function Inspector({
               max={1000}
               onChange={(fontSize) => set({ fontSize })}
             />
-            <label className="field-label">
-              Font family
-              <input
-                aria-label="Font family"
-                key={t.family}
-                defaultValue={t.family}
-                list="font-families"
-                onBlur={(e) => {
-                  const v = e.target.value.trim();
-                  if (v && v.length <= 200 && /^[-\p{L}\p{N} ., _]+$/u.test(v))
-                    textStyle({ family: v });
-                  else e.target.value = t.family;
-                }}
-              />
-              <datalist id="font-families">
-                {[
-                  "sans-serif",
-                  "serif",
-                  "monospace",
-                  "Arial",
-                  "Helvetica",
-                  "Inter",
-                  "Segoe UI",
-                  "Georgia",
-                  "Verdana",
-                  "Tahoma",
-                  "Courier New",
-                  "Times New Roman",
-                ].map((v) => (
-                  <option key={v} value={v} />
-                ))}
-              </datalist>
-            </label>
+            <FontLibrary
+              family={t.family}
+              onChange={(family) => textStyle({ family })}
+            />
             <label className="field-label">
               Weight
-              <select
+              <StudioSelect
                 aria-label="Font weight"
                 value={t.weight}
                 onChange={(e) => textStyle({ weight: Number(e.target.value) })}
@@ -780,7 +753,7 @@ export function Inspector({
                     {w}
                   </option>
                 ))}
-              </select>
+              </StudioSelect>
             </label>
             <div className="studio-buttons">
               {(["left", "center", "right"] as const).map((align) => (

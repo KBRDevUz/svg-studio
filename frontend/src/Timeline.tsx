@@ -1,3 +1,5 @@
+import { studioPrompt } from "./studioDialogs";
+import { StudioSelect } from "./StudioControls";
 import { useEffect, useState, useRef } from "react";
 import {
   Play,
@@ -170,8 +172,8 @@ export function Timeline({
         </span>
         <button
           title="Add marker"
-          onClick={() => {
-            const label = prompt(
+          onClick={async () => {
+            const label = await studioPrompt(
               "Marker label",
               "Marker " + (markers.length + 1),
             );
@@ -205,7 +207,7 @@ export function Timeline({
         </button>
         <label>
           FPS{" "}
-          <select
+          <StudioSelect
             aria-label="Frame rate"
             value={doc.fps}
             onChange={(e) => setFps(Number(e.target.value))}
@@ -213,7 +215,7 @@ export function Timeline({
             {[12, 15, 24, 25, 30, 48, 50, 60, 120].map((v) => (
               <option key={v}>{v}</option>
             ))}
-          </select>
+          </StudioSelect>
         </label>
         <label>
           Duration{" "}
@@ -357,7 +359,7 @@ export function Timeline({
                   }
                 />
               </label>
-              <select
+              <StudioSelect
                 aria-label="Keyframe easing"
                 value={draft.easing ?? "linear"}
                 onChange={(e) =>
@@ -367,7 +369,7 @@ export function Timeline({
                 {easings.map((e) => (
                   <option key={e}>{e}</option>
                 ))}
-              </select>
+              </StudioSelect>
               {draft.easing === "custom" && (
                 <div className="bezier-fields">
                   {(draft.bezier ?? presets.smooth).map((n, i) => (

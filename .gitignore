@@ -7,3 +7,7 @@ coverage/
 apps/desktop/src-tauri/icons/
 test-results/
 playwright-report/
+
+
+# Generated branded installer assets
+/apps/desktop/src-tauri/installer/art/

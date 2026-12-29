@@ -1,3 +1,4 @@
+import { StudioSelect } from "./StudioControls";
 import { useEffect, useRef, useState } from "react";
 import { Document, activeBoard } from "./model";
 import {
@@ -95,7 +96,7 @@ export function IccProofPanel({
   return (
     <section className="icc-proof">
       <h3>ICC soft proof</h3>
-      <select
+      <StudioSelect
         aria-label="Proof color profile"
         value={selected}
         onChange={(e) => setSelected(e.target.value as typeof selected)}
@@ -104,7 +105,7 @@ export function IccProofPanel({
         <option value="p3">Display P3</option>
         <option value="adobe">Adobe RGB (1998)</option>
         {imported && <option value="custom">{imported.name}</option>}
-      </select>
+      </StudioSelect>
       <label className="sub-button import-label">
         Load RGB ICC / ICM
         <input

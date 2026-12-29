@@ -1,3 +1,4 @@
+import { studioConfirm } from "./studioDialogs";
 import { useEffect, useRef, useState } from "react";
 import { Puzzle, X, Upload, Trash2, Play, Check } from "lucide-react";
 import { loadPlugin, PluginPackage } from "./pluginFormat";
@@ -50,7 +51,7 @@ export function PluginStudio({
       )
         throw Error("Plugin count limit reached");
       if (
-        !confirm(
+        !(await studioConfirm(
           "Install or replace " +
             p.manifest.name +
             " " +
@@ -58,7 +59,7 @@ export function PluginStudio({
             "? Author: " +
             p.manifest.author +
             ". It remains disabled until you explicitly enable it.",
-        )
+        ))
       )
         return;
       setPlugins((old) => [
@@ -81,13 +82,13 @@ export function PluginStudio({
     if (!pkg || busy || !enabled.includes(pkg.manifest.id)) return;
     try {
       if (
-        !confirm(
+        !(await studioConfirm(
           "Run " +
             pkg.manifest.name +
             " with capabilities: " +
             (pkg.manifest.permissions.join(", ") || "none") +
             "? No host imports, network, filesystem or tokens are available.",
-        )
+        ))
       )
         return;
       setBusy(true);
@@ -128,14 +129,14 @@ export function PluginStudio({
       setBusy(false);
     }
   }
-  function commit() {
+  async function commit() {
     try {
       if (base.current !== doc)
         throw Error("Document changed; run plugin again");
       const chosen = ops.filter((_, i) => checked.includes(i));
       if (
         chosen.some((o) => o.type === "delete") &&
-        !confirm("Delete the explicitly selected layers?")
+        !(await studioConfirm("Delete the explicitly selected layers?"))
       )
         return;
       apply(applyOperations(doc, chosen));
@@ -250,7 +251,11 @@ export function PluginStudio({
                   className="sub-button"
                   disabled={busy}
                   onClick={async () => {
-                    if (confirm("Uninstall " + pkg.manifest.name + "?")) {
+                    if (
+                      await studioConfirm(
+                        "Uninstall " + pkg.manifest.name + "?",
+                      )
+                    ) {
                       try {
                         await removePlugin(pkg.manifest.id);
                       } catch {}

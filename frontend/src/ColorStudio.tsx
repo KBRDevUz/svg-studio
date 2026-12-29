@@ -1,3 +1,4 @@
+import { StudioSelect, StudioColor, ColorPicker } from "./StudioControls";
 import { useState } from "react";
 import {
   Palette,
@@ -95,34 +96,8 @@ export function ColorStudio({
         <button onClick={close}>Inspector</button>
       </div>
       <div className="section-content">
-        <div className="color-sample" style={{ background: color }}>
-          <span
-            style={{
-              color: contrast(color, "#ffffff") > 4.5 ? "#fff" : "#000",
-            }}
-          >
-            {color.toUpperCase()}
-          </span>
-        </div>
-        <div className="color-field">
-          <input
-            type="color"
-            aria-label="Studio color"
-            value={color}
-            onChange={(e) => setColor(e.target.value)}
-          />
-          <input
-            key={color}
-            defaultValue={color}
-            aria-label="Studio HEX"
-            onBlur={(e) => {
-              if (validColor(e.target.value) && e.target.value !== "none")
-                setColor(fromChannels("RGB", channels(e.target.value, "RGB")));
-              else e.target.value = color;
-            }}
-          />
-        </div>
-        <select
+        <ColorPicker value={color} onChange={setColor} label="Studio color" />
+        <StudioSelect
           aria-label="Color model"
           value={mode}
           onChange={(e) => setMode(e.target.value as ColorMode)}
@@ -130,7 +105,7 @@ export function ColorStudio({
           {Object.keys(modes).map((m) => (
             <option key={m}>{m}</option>
           ))}
-        </select>
+        </StudioSelect>
         {mode === "CMYK" && (
           <small>Unprofiled conversion; not print ICC proofing.</small>
         )}
@@ -176,7 +151,7 @@ export function ColorStudio({
           </button>
         </div>
         <h4>Color harmony</h4>
-        <select
+        <StudioSelect
           aria-label="Color harmony"
           value={kind}
           onChange={(e) => setKind(e.target.value as Harmony)}
@@ -191,7 +166,7 @@ export function ColorStudio({
           ].map((t) => (
             <option key={t}>{t}</option>
           ))}
-        </select>
+        </StudioSelect>
         {swatches(palette)}
         <h4>Tints and shades</h4>
         {swatches([0.8, 0.55, 0.3, 0].map((t) => mix(color, "#ffffff", t)))}
@@ -199,7 +174,7 @@ export function ColorStudio({
         <h4>Mix / contrast</h4>
         <label className="inline-field">
           Compare color
-          <input
+          <StudioColor
             type="color"
             value={compare}
             onChange={(e) => setCompare(e.target.value)}
@@ -227,7 +202,7 @@ export function ColorStudio({
         <div className="inline-field">
           <label>
             Replace{" "}
-            <input
+            <StudioColor
               type="color"
               aria-label="Replace source color"
               value={old}

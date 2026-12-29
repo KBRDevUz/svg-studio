@@ -1,3 +1,7 @@
+import { WindowChrome } from "./WindowChrome";
+import { studioConfirm, studioPrompt } from "./studioDialogs";
+import { studioDialogOpen } from "./studioDialogs";
+import { StudioSelect } from "./StudioControls";
 import { attachTextPath } from "./textPath";
 import { applyAlphaMask } from "./alphaMask";
 import { ComponentStudio } from "./ComponentStudio";
@@ -495,11 +499,11 @@ export default function App() {
       setExporting(false);
     }
   }
-  function exportAnimated() {
+  async function exportAnimated() {
     const out = animatedSvg(doc);
     if (
       out.warnings.length &&
-      !confirm(out.warnings.join("\n") + "\nContinue?")
+      !(await studioConfirm(out.warnings.join("\n") + "\nContinue?"))
     )
       return;
     download(
@@ -693,12 +697,16 @@ export default function App() {
     });
     select([]);
   }
-  function deleteBoard() {
+  async function deleteBoard() {
     if (doc.boards.length === 1) {
       flash("At least one artboard is required");
       return;
     }
-    if (!confirm("Delete this artboard and its tracks? This can be undone."))
+    if (
+      !(await studioConfirm(
+        "Delete this artboard and its tracks? This can be undone.",
+      ))
+    )
       return;
     const boards = doc.boards.filter((v) => v.id !== b.id),
       ids = new Set(b.objects.map((s) => s.id));
@@ -710,8 +718,10 @@ export default function App() {
     });
     select([]);
   }
-  function changePage() {
-    const name = prompt("Page name", b.pageName ?? "Page 1")?.trim();
+  async function changePage() {
+    const name = (
+      await studioPrompt("Page name", b.pageName ?? "Page 1")
+    )?.trim();
     if (name) {
       const existing = doc.boards.find((v) => v.pageName === name);
       patchBoard({
@@ -755,6 +765,7 @@ export default function App() {
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (studioDialogOpen()) return;
       if (
         (e.ctrlKey || e.metaKey) &&
         e.key.toLowerCase() === "k" &&
@@ -904,9 +915,9 @@ export default function App() {
       ["Export PNG frame sequence", () => void frames()],
       [
         "Open editable example",
-        () => {
+        async () => {
           if (
-            confirm(
+            await studioConfirm(
               "Replace the current document with the editable Orbit example?",
             )
           )
@@ -1170,6 +1181,7 @@ export default function App() {
         }
       }}
     >
+      <WindowChrome />
       <header className="topbar">
         <button
           className="brand"
@@ -1500,7 +1512,7 @@ export default function App() {
             </div>
             <div className="board-select">
               <span>Artboards</span>
-              <select
+              <StudioSelect
                 aria-label="Current artboard"
                 value={b.id}
                 onChange={(e) => {
@@ -1521,7 +1533,7 @@ export default function App() {
                       ))}
                   </optgroup>
                 ))}
-              </select>
+              </StudioSelect>
             </div>
             <label className="search">
               <Search size={15} />

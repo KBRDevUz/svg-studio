@@ -9,7 +9,7 @@
     "test": "vitest run",
     "desktop": "npm run icons && cd apps/desktop/src-tauri && tauri dev",
     "desktop:build": "npm run icons && cd apps/desktop/src-tauri && tauri build",
-    "icons": "tauri icon frontend/public/logo-512.png -o apps/desktop/src-tauri/icons",
+    "icons": "tauri icon frontend/public/logo-512.png -o apps/desktop/src-tauri/icons && node scripts/installer-art.mjs",
     "test:e2e": "playwright test",
     "format": "prettier --write frontend tests *.ts *.json",
     "check": "tsc --noEmit"

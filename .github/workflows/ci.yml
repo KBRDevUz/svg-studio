@@ -1,6 +1,8 @@
 name: SVG Studio CI
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
   workflow_call:
 permissions:
   contents: read
@@ -77,6 +79,25 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2 rpm
       - run: npm ci
       - run: npm run desktop:build -- --ci --bundles ${{ matrix.bundles }} -- --locked
+      - name: Verify custom Windows installation and uninstallation
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundles = @(Get-ChildItem 'target/release/bundle/nsis/*-setup.exe')
+          if ($bundles.Count -ne 1) { throw "Expected exactly one NSIS setup executable" }
+          $process = Start-Process -FilePath $bundles[0].FullName -ArgumentList '/S', '/NS' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installation failed: $($process.ExitCode)" }
+          $install = Join-Path $env:LOCALAPPDATA 'SVG Studio'
+          $uninstaller = Join-Path $install 'uninstall.exe'
+          $application = Join-Path $install 'svgstudio-desktop.exe'
+          if (!(Test-Path -LiteralPath $application) -or !(Test-Path -LiteralPath $uninstaller)) {
+            throw 'Installed application or uninstaller is missing'
+          }
+          $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Uninstallation failed: $($process.ExitCode)" }
+          for ($i = 0; $i -lt 30 -and (Test-Path -LiteralPath $application); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path -LiteralPath $application) { throw 'Uninstaller left the app binary behind' }
       - uses: actions/upload-artifact@v4
         with:
           name: svg-studio-${{ matrix.label }}
@@ -88,3 +109,4 @@ jobs:
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/dmg/*.dmg
           if-no-files-found: error
+

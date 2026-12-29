@@ -1,3 +1,4 @@
+import { fontCss, isStudioFontCss } from "./fontLibrary";
 import { scaledTextPath, normalizeTextPath, textPathId } from "./textPath";
 import { alphaMaskMarkup, wrapAlphaMarkup } from "./alphaMask";
 import type { AlphaMask } from "./model";
@@ -72,11 +73,23 @@ export function gradientMarkup(s: Shape) {
 }
 export const fillValue = (s: Shape) =>
   s.fill.kind === "solid" ? s.fill.color : "url(#" + gradientId(s.id) + ")";
-export function svgMarkup(d: Document, selected?: string[]) {
+export function svgMarkup(
+  d: Document,
+  selected?: string[],
+  localRaster = false,
+) {
   const b = activeBoard(d),
     objects = b.objects.filter(
       (s) => !s.hidden && (!selected || selected.includes(s.id)),
     );
+  const families = new Set<string>();
+  for (const shape of objects)
+    if (shape.kind === "text") {
+      if (shape.typography?.family) families.add(shape.typography.family);
+      for (const run of shape.textRuns ?? [])
+        if (run.family) families.add(run.family);
+    }
+  const css = fontCss(families, localRaster);
   return (
     '<svg xmlns="http://www.w3.org/2000/svg" width="' +
     b.width +
@@ -87,6 +100,7 @@ export function svgMarkup(d: Document, selected?: string[]) {
     " " +
     b.height +
     '"><defs>' +
+    (css ? "<style>" + css + "</style>" : "") +
     objects
       .map(
         (s) =>
@@ -295,7 +309,7 @@ export async function rasterizePng(d: Document): Promise<Blob> {
   const b = activeBoard(d);
   if (b.width * b.height > 64_000_000) throw Error("PNG pixel limit exceeded");
   const url = URL.createObjectURL(
-    new Blob([svgMarkup(d)], { type: "image/svg+xml" }),
+    new Blob([svgMarkup(d, undefined, true)], { type: "image/svg+xml" }),
   );
   try {
     const i = new Image();
@@ -377,6 +391,15 @@ export function importSvg(raw: string): {
   )) {
     allowed(defs, []);
     for (const g of Array.from(defs.children)) {
+      if (g.localName === "style") {
+        allowed(g, []);
+        if (g.children.length || !isStudioFontCss(g.textContent ?? ""))
+          throw Error("Unsupported or unsafe SVG style");
+        warnings.push(
+          "Embedded Studio font data was not installed. Import the original font if it is missing.",
+        );
+        continue;
+      }
       if (g.localName === "path") {
         allowed(g, ["id", "d"]);
         const id = g.getAttribute("id"),
