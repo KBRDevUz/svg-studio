@@ -10,7 +10,7 @@ import {
 } from "./model";
 export type Preferences = {
   theme: "dark" | "light";
-  renderer: "svg" | "canvas" | "gpu";
+  renderer: "svg" | "canvas" | "gpu" | "webgpu";
   grid: boolean;
   snap: boolean;
   leftWidth: number;
@@ -33,11 +33,13 @@ export function preferences(): Preferences {
     return {
       theme: p.theme === "light" ? "light" : "dark",
       renderer:
-        p.renderer === "gpu"
-          ? "gpu"
-          : p.renderer === "canvas"
-            ? "canvas"
-            : "svg",
+        p.renderer === "webgpu"
+          ? "webgpu"
+          : p.renderer === "gpu"
+            ? "gpu"
+            : p.renderer === "canvas"
+              ? "canvas"
+              : "svg",
       grid: p.grid === true,
       snap: p.snap === true,
       leftWidth: Number.isFinite(p.leftWidth)
@@ -188,7 +190,11 @@ export function createAsset(name: string, objects: Shape[]): Asset {
     id: uid(),
     name: name.trim().slice(0, 200) || "Untitled asset",
     created: Date.now(),
-    objects: objects.map((s) => ({ ...s, x: s.x - x, y: s.y - y })),
+    objects: objects.map(({ component: _, ...s }) => ({
+      ...s,
+      x: s.x - x,
+      y: s.y - y,
+    })),
   };
 }
 export function instantiateAsset(asset: Asset, x: number, y: number): Shape[] {

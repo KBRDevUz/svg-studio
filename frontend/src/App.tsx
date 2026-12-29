@@ -1,3 +1,5 @@
+import { ComponentStudio } from "./ComponentStudio";
+import { reconcileComponents } from "./components";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
   MousePointer2,
@@ -191,6 +193,7 @@ export default function App() {
     [settings, setSettings] = useState(false),
     [assets, setAssets] = useState(false),
     [about, setAbout] = useState(false);
+  const [componentsOpen, setComponentsOpen] = useState(false);
   const [rasterPaint, setRasterPaint] = useState<{ layer?: Shape } | null>(
     null,
   );
@@ -254,7 +257,8 @@ export default function App() {
     mcpOpen ||
     pluginsOpen ||
     !!sketchReport ||
-    !!rasterPaint;
+    !!rasterPaint ||
+    componentsOpen;
   useEffect(() => {
     savePreferences({
       ...prefs,
@@ -288,7 +292,7 @@ export default function App() {
     noticeTimer.current = setTimeout(() => setNotice(""), 6000);
   }
   const apply = (d: Document) => {
-    setHistory((old) => commit(old, d));
+    setHistory((old) => commit(old, reconcileComponents(old.present, d)));
     setSaved(false);
   };
   const objects = (next: Shape[]) => apply(replaceObjects(doc, next));
@@ -522,12 +526,18 @@ export default function App() {
     select([]);
   };
   function duplicate() {
+    const groupIds = new Map<string, string>();
     const copies = b.objects
       .filter((s) => selected.includes(s.id) && !s.locked)
       .map((s) => ({
         ...s,
         id: uid(),
         name: s.name + " copy",
+        component: undefined,
+        groupPath: s.groupPath?.map((g) => {
+          if (!groupIds.has(g.id)) groupIds.set(g.id, uid());
+          return { ...g, id: groupIds.get(g.id)! };
+        }),
         x: s.x + 18,
         y: s.y + 18,
       }));
@@ -1003,6 +1013,7 @@ export default function App() {
     ],
     Studio: [
       ["Brush Studio", () => activateTool("brush")],
+      ["Live Components", () => setComponentsOpen(true)],
       ["New raster paint layer", () => openRaster()],
       ["Edit selected raster layer", () => openRaster(true)],
       [
@@ -1032,6 +1043,10 @@ export default function App() {
       [
         "GPU WebGL2 renderer",
         () => setPrefs((p) => ({ ...p, renderer: "gpu" })),
+      ],
+      [
+        "GPU WebGPU renderer",
+        () => setPrefs((p) => ({ ...p, renderer: "webgpu" })),
       ],
       ["SVG renderer", () => setPrefs((p) => ({ ...p, renderer: "svg" }))],
       ["Workspace settings", () => setSettings(true)],
@@ -1736,6 +1751,18 @@ export default function App() {
             </button>
           </footer>
         </DialogShell>
+      )}
+      {componentsOpen && (
+        <ComponentStudio
+          doc={doc}
+          selected={selected}
+          apply={(d, ids) => {
+            setHistory((old) => commit(old, d));
+            setSaved(false);
+            if (ids) select(ids);
+          }}
+          close={() => setComponentsOpen(false)}
+        />
       )}
       {rasterPaint && (
         <RasterPaintStudio

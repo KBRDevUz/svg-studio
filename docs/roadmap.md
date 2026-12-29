@@ -5,29 +5,29 @@ This matrix tracks the 32-section product brief. "Partial" means a real implemen
 | Brief section | Current status | Remaining work |
 | --- | --- | --- |
 | 1 Product identity | Established | Product polish and onboarding; supplied logo integrated. |
-| 2 Architecture | Partial | Native geometry crate added; deeper Rust engine, shared WASM runtime, WebGPU backend (WebGL2 implemented), platform adapters, mobile. |
+| 2 Architecture | Partial | Native geometry crate added; deeper Rust engine, shared WASM runtime, deeper WebGPU coverage (initial WGSL backend and WebGL2 implemented), platform adapters, mobile. |
 | 3 Professional UI | Partial | Design/Motion/Paint layouts, project hub, command palette and preferences implemented; dockable panels, shortcuts customization and touch QA remain. |
 | 4 Document | Partial | Named pages, artboards, templates and local recent snapshots implemented; native atomic save, tabs, revisions, recovery safeguards remain; IndexedDB quota fallback implemented. |
 | 5 Vector engine | Partial | Exact curve topology, offset, stroke outline, alpha/live masks (outline clip geometry implemented), live boolean groups and precision transforms. |
 | 6 30+ vector tools | Partial | Complete requested tool catalog, knife/scissor workflows and precision/interaction QA. |
 | 7 40+ brushes | 48 procedural presets | Physical paint, imported custom tip assets, dynamics, advanced stroke editing and realistic stylus QA. |
-| 8 30+ paint tools | Partial | 13 real RGBA8 tools, selection, clone, smudge, erase, filters and tile undo/redo implemented; 30+ tool coverage, freeform selection, masks, full raster layer compositing and physical paint remain. |
+| 8 30+ paint tools | Partial | 38 real RGBA8 tools, freeform/elliptical/wand masks, selected-pixel move and tile undo/redo implemented; full raster layer compositing, advanced masks, pressure-device QA and physical paint remain. |
 | 9 Color management | Partial | ICC, calibrated CMYK, spot/process colors, soft proof, print workflows and color history. |
 | 10 Gradient/material | Partial | Mesh/conic gradients, advanced editing, procedural materials and effects. |
 | 11 Typography | Partial | Rich text ranges implemented; professional font management, shaping, text-on-path, advanced layout and typography remain. |
 | 12 Objects/layers | Partial | Outline clipping and basic blend modes implemented; independent group transforms, alpha/live masks, dependencies and constraints remain. |
 | 13 Animation | Partial | Full channel set, curves editor, motion paths, markers, loops, visibility, audio/video and export parity. |
-| 14 Sketch | Partial, high priority | Editable ZIP writer, pinned v146 schema, outline masks, shared style export references, nested overrides, mixed runs and asset deduplication implemented; real fixture matrix, native Sketch open, alpha masks, live symbols, full multi-version fidelity remain. |
+| 14 Sketch | Partial, high priority | Editable ZIP writer, pinned v146 schema, outline masks, shared style export references, nested overrides, mixed runs and asset deduplication implemented; real fixture matrix, native Sketch open, supported native live symbols and custom variant metadata implemented; alpha masks, advanced transformed instances/overrides and full multi-version fidelity remain. |
 | 15 Import/export | Partial | SVG/PNG artboard batch ZIP implemented; PDF, vector interchange, optimized SVG, animated formats and video remain. |
-| 16 Asset/icon studio | Partial | Local reusable assets and style library implemented; linked symbols, icon export and advanced management remain. |
+| 16 Asset/icon studio | Partial | Local reusable assets and style library implemented; linked component library implemented; icon export and advanced management remain. |
 | 17 AI infrastructure | Partial | Live API tests, secure OS vault, custom structured provider support, multimodal workflows, advanced history. |
 | 18 Prompt library | 34 templates | User libraries, prompt editing/versioning, richer context and export. |
 | 19 MCP | Partial | OAuth, stdio client, full transport compatibility, live document integration and richer capabilities. |
 | 20 Plugins | Partial | Professional SDK, docs, permission audit, signing, update distribution and independent sandbox review. |
-| 21 Components/design systems | Partial | Local style tokens and reusable asset copies; live component instances, variants and constraints remain. |
+| 21 Components/design systems | Partial | Local tokens, live masters/instances, variants, overrides, master updates and five responsive constraint modes per axis implemented; nested dependency graph, automatic layout and richer instance editing remain. |
 | 22 Workflow | Partial | Command palette and project presets implemented; keyboard configuration, batch automation and guides remain. |
 | 23 Cloud/collaboration | Open/optional | Identity, sync, conflict resolution, shared editing and privacy design. |
-| 24 Performance | Partial | Canvas2D spatial index, WebGL2 shaders, native bitmap texture cache and ordered fallback implemented; physical GPU stress/driver matrix, WebGPU, advanced GPU batching, memory/latency benchmarks remain. |
+| 24 Performance | Partial | Canvas2D spatial index, WebGL2 shaders, native bitmap texture cache and ordered fallback implemented; WGSL WebGPU batches supported vectors with ordered raster fallback; physical GPU stress/driver matrix, native WebGPU bitmap cache, advanced batching and benchmarks remain. |
 | 25 Security/integrity | Partial | Further adversarial imports, native storage safety, key vault, dependency review and fuzzing. |
 | 26 Accessibility | Partial | Keyboard-only, screen readers, contrast, touch and usability tests. |
 | 27 QA | Partial | Unit/browser/Rust regressions exist; expand fixtures, visual regression, cross-platform runtime and install/uninstall smoke. |

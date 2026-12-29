@@ -12,7 +12,7 @@ import { flattenPath } from "./curveMath";
 import { parseSvgPath } from "./svgPath";
 
 export type RendererStatus = {
-  backend: "WebGL2" | "Canvas2D fallback";
+  backend: "WebGL2" | "WebGPU" | "Canvas2D fallback";
   direct: number;
   raster: number;
   reason?: string;

@@ -23,6 +23,7 @@ import { Artwork } from "./Artwork";
 import { shapeTransform } from "./renderStyle";
 import { SceneIndex, hitShape, renderViewport } from "./renderCanvas";
 import { GpuRenderer, type RendererStatus } from "./renderGpu";
+import { WebGpuRenderer } from "./renderWebGpu";
 import { localPoint } from "./curveMath";
 import { groupMembers } from "./geometry";
 import { makeBrushStroke } from "./brush";
@@ -116,7 +117,7 @@ type Props = {
   brush: BrushConfig;
   brushColor: string;
   onSample: (color: string) => void;
-  renderer?: "svg" | "canvas" | "gpu";
+  renderer?: "svg" | "canvas" | "gpu" | "webgpu";
   onRendererStatus?: (value: string) => void;
 };
 export function Canvas({
@@ -144,6 +145,9 @@ export function Canvas({
     raster = useRef<HTMLCanvasElement>(null),
     gpuCanvas = useRef<HTMLCanvasElement>(null),
     gpu = useRef<GpuRenderer | null>(null),
+    webGpuCanvas = useRef<HTMLCanvasElement>(null),
+    webGpu = useRef<WebGpuRenderer | null>(null),
+    [webGpuReady, setWebGpuReady] = useState(false),
     [gpuStatus, setGpuStatus] = useState<RendererStatus | null>(null),
     [gpuError, setGpuError] = useState(""),
     [gpuRetry, setGpuRetry] = useState(0),
@@ -601,6 +605,36 @@ export function Canvas({
     };
   }, [renderer, gpuRetry]);
   useEffect(() => {
+    setWebGpuReady(false);
+    if (renderer !== "webgpu" || !webGpuCanvas.current) return;
+    let active = true;
+    void WebGpuRenderer.create(
+      webGpuCanvas.current,
+      () => {
+        if (active) setImageRevision((v) => v + 1);
+      },
+      (reason) => {
+        if (active) setGpuError(reason);
+      },
+    )
+      .then((r) => {
+        if (!active) {
+          r.dispose();
+          return;
+        }
+        webGpu.current = r;
+        setWebGpuReady(true);
+      })
+      .catch((e) => {
+        if (active) setGpuError(String(e));
+      });
+    return () => {
+      active = false;
+      webGpu.current?.dispose();
+      webGpu.current = null;
+    };
+  }, [renderer, gpuRetry]);
+  useEffect(() => {
     if (renderer === "svg") {
       onRendererStatus?.("SVG");
       return;
@@ -608,6 +642,18 @@ export function Canvas({
     const id = requestAnimationFrame(() => {
       const view = { width: size.w, height: size.h, zoom, pan, grid };
       const ready = () => setImageRevision((v) => v + 1);
+      if (renderer === "webgpu" && webGpu.current && webGpuReady && !gpuError) {
+        try {
+          const st = webGpu.current.render(b, sceneIndex, view, ready);
+          setGpuStatus(st);
+          onRendererStatus?.(
+            st.backend + " · " + st.direct + " GPU / " + st.raster + " raster",
+          );
+          return;
+        } catch (e) {
+          setGpuError(String(e));
+        }
+      }
       if (renderer === "gpu" && gpu.current && !gpuError) {
         try {
           const st = gpu.current.render(b, sceneIndex, view, ready);
@@ -622,7 +668,11 @@ export function Canvas({
       }
       if (raster.current)
         renderViewport(raster.current, b, sceneIndex, view, ready);
-      onRendererStatus?.(renderer === "gpu" ? "Canvas2D fallback" : "Canvas2D");
+      onRendererStatus?.(
+        renderer === "gpu" || renderer === "webgpu"
+          ? "Canvas2D fallback"
+          : "Canvas2D",
+      );
     });
     return () => cancelAnimationFrame(id);
   }, [
@@ -636,6 +686,7 @@ export function Canvas({
     imageRevision,
     gpuError,
     gpuRetry,
+    webGpuReady,
   ]);
 
   return (
@@ -653,21 +704,57 @@ export function Canvas({
           data-raster={gpuStatus?.raster ?? 0}
         />
       )}
+      {renderer === "webgpu" && (
+        <canvas
+          aria-label="WebGPU artwork renderer"
+          className="raster-viewport"
+          ref={webGpuCanvas}
+          style={{
+            visibility:
+              webGpuReady && !gpuError && gpuStatus?.backend === "WebGPU"
+                ? "visible"
+                : "hidden",
+          }}
+          data-direct={gpuStatus?.backend === "WebGPU" ? gpuStatus.direct : 0}
+          data-raster={gpuStatus?.backend === "WebGPU" ? gpuStatus.raster : 0}
+        />
+      )}
       {renderer !== "svg" && (
         <canvas
           aria-label="Canvas2D artwork renderer"
           className="raster-viewport"
           ref={raster}
           style={{
-            visibility: renderer === "gpu" && !gpuError ? "hidden" : "visible",
+            visibility:
+              (renderer === "gpu" ||
+                (renderer === "webgpu" &&
+                  webGpuReady &&
+                  gpuStatus?.backend === "WebGPU")) &&
+              !gpuError
+                ? "hidden"
+                : "visible",
           }}
         />
       )}
-      {renderer === "gpu" && (gpuError || gpuStatus?.reason) && (
-        <div className="gpu-notice" role="status">
-          {gpuError ? "GPU unavailable; Canvas2D fallback" : gpuStatus?.reason}
-        </div>
-      )}
+      {(renderer === "gpu" || renderer === "webgpu") &&
+        (gpuError ||
+          gpuStatus?.reason ||
+          (renderer === "webgpu" && !webGpuReady)) && (
+          <div
+            className="gpu-notice"
+            role="status"
+            title={gpuError || gpuStatus?.reason}
+          >
+            {gpuError
+              ? "GPU unavailable; Canvas2D fallback"
+              : (gpuStatus?.reason ?? "Initializing WebGPU…")}
+            {gpuError && renderer === "webgpu" && (
+              <button onClick={() => setGpuRetry((v) => v + 1)}>
+                Retry GPU
+              </button>
+            )}
+          </div>
+        )}
       <svg
         ref={root}
         className={"workspace-svg tool-" + tool}

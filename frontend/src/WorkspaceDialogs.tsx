@@ -233,7 +233,8 @@ export function PreferencesDialog({
             <b>Viewport renderer</b>
             <small>
               SVG for precise markup; Canvas2D for batched drawing; WebGL2 for
-              shader-based geometry and GPU compositing with automatic fallback.
+              shader-based geometry; WebGPU for WGSL vector rendering with
+              automatic CPU fallback.
             </small>
           </div>
           <select
@@ -246,6 +247,7 @@ export function PreferencesDialog({
             <option value="svg">SVG</option>
             <option value="canvas">Canvas2D</option>
             <option value="gpu">GPU · WebGL2</option>
+            <option value="webgpu">GPU · WebGPU</option>
           </select>
         </div>
         <h3>Layout</h3>

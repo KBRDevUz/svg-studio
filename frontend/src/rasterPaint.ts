@@ -16,7 +16,32 @@ export type RasterTool =
   | "fill"
   | "sample"
   | "select"
-  | "gradient";
+  | "gradient"
+  | "airbrush"
+  | "marker"
+  | "chalk"
+  | "spray"
+  | "sponge"
+  | "desaturate"
+  | "saturate"
+  | "healing"
+  | "pixelate"
+  | "replace"
+  | "line"
+  | "rectangle"
+  | "ellipse"
+  | "rect-fill"
+  | "ellipse-fill"
+  | "radial-gradient"
+  | "angle-gradient"
+  | "lasso"
+  | "ellipse-select"
+  | "wand"
+  | "move-selection"
+  | "pattern"
+  | "noise"
+  | "contrast"
+  | "threshold";
 export type RasterBrush = {
   tool: RasterTool;
   color: Pixel;
@@ -26,6 +51,9 @@ export type RasterBrush = {
   flow: number;
   spacing: number;
   pressure: boolean;
+  secondary?: Pixel;
+  targetColor?: Pixel;
+  tolerance?: number;
   cloneSource?: PixelPoint;
   cloneStart?: PixelPoint;
 };
@@ -37,7 +65,13 @@ type Tile = {
   before: Uint8ClampedArray;
   after?: Uint8ClampedArray;
 };
-type Edit = { tiles: Tile[]; bytes: number };
+type SelectionState = { rect: PixelRect | null; mask: Uint8Array | null };
+type Edit = {
+  tiles: Tile[];
+  bytes: number;
+  selectionBefore?: SelectionState;
+  selectionAfter?: SelectionState;
+};
 const TILE = 64,
   HISTORY_LIMIT = 40,
   HISTORY_BYTES = 32 * 1024 * 1024;
@@ -67,6 +101,192 @@ export function surfaceSize(w: number, h: number, max = 1536) {
 export class RasterSurface {
   readonly pixels: Uint8ClampedArray<ArrayBuffer>;
   selection: PixelRect | null = null;
+  private mask: Uint8Array | null = null;
+  private outlineCache: string | null = null;
+  private pendingSelection: SelectionState | undefined;
+  private selectionState(): SelectionState {
+    return {
+      rect: this.selection ? { ...this.selection } : null,
+      mask: this.mask,
+    };
+  }
+  private restoreSelection(state: SelectionState) {
+    this.selection = state.rect;
+    this.mask = state.mask;
+    this.outlineCache = null;
+  }
+  selectionOutline(): string | null {
+    if (!this.selection || !this.mask) return null;
+    if (this.outlineCache !== null) return this.outlineCache;
+    const r = this.selection,
+      segments: string[] = [];
+    // Horizontal and vertical runs keep the overlay compact for regular masks.
+    const on = (x: number, y: number) =>
+      x >= 0 &&
+      y >= 0 &&
+      x < this.width &&
+      y < this.height &&
+      this.mask![y * this.width + x] !== 0;
+    for (let y = r.y; y <= r.y + r.h; y++) {
+      let start = -1;
+      for (let x = r.x; x <= r.x + r.w; x++) {
+        const edge = x < r.x + r.w && on(x, y) !== on(x, y - 1);
+        if (edge && start < 0) start = x;
+        if (!edge && start >= 0) {
+          segments.push("M" + start + " " + y + "H" + x);
+          start = -1;
+        }
+      }
+      if (segments.length > 12000) return (this.outlineCache = "");
+    }
+    for (let x = r.x; x <= r.x + r.w; x++) {
+      let start = -1;
+      for (let y = r.y; y <= r.y + r.h; y++) {
+        const edge = y < r.y + r.h && on(x, y) !== on(x - 1, y);
+        if (edge && start < 0) start = y;
+        if (!edge && start >= 0) {
+          segments.push("M" + x + " " + start + "V" + y);
+          start = -1;
+        }
+      }
+      if (segments.length > 12000) return (this.outlineCache = "");
+    }
+    return (this.outlineCache = segments.join(""));
+  }
+  deselect() {
+    this.selection = null;
+    this.mask = null;
+    this.outlineCache = null;
+  }
+  private installMask(mask: Uint8Array) {
+    let l = this.width,
+      t = this.height,
+      r = -1,
+      b = -1;
+    for (let i = 0; i < mask.length; i++)
+      if (mask[i]) {
+        const x = i % this.width,
+          y = Math.floor(i / this.width);
+        l = Math.min(l, x);
+        t = Math.min(t, y);
+        r = Math.max(r, x);
+        b = Math.max(b, y);
+      }
+    this.mask = mask;
+    this.outlineCache = null;
+    this.selection =
+      r >= l
+        ? { x: l, y: t, w: r - l + 1, h: b - t + 1 }
+        : { x: 0, y: 0, w: 0, h: 0 };
+  }
+  setEllipseSelection(a: PixelPoint, b: PixelPoint) {
+    this.setSelection(a, b);
+    const r = this.selection,
+      mask = new Uint8Array(this.width * this.height);
+    if (r)
+      for (let y = r.y; y < r.y + r.h; y++)
+        for (let x = r.x; x < r.x + r.w; x++)
+          if (
+            (((x + 0.5 - r.x) / r.w) * 2 - 1) ** 2 +
+              (((y + 0.5 - r.y) / r.h) * 2 - 1) ** 2 <=
+            1
+          )
+            mask[y * this.width + x] = 1;
+    this.installMask(mask);
+  }
+  setLasso(points: PixelPoint[]) {
+    if (points.length < 3) {
+      this.deselect();
+      return;
+    }
+    const mask = new Uint8Array(this.width * this.height);
+    // Scanline polygon fill, even-odd rule; bounded pointer samples.
+    const p = points.slice(0, 2048);
+    const t = Math.max(0, Math.floor(Math.min(...p.map((v) => v.y)))),
+      b = Math.min(this.height, Math.ceil(Math.max(...p.map((v) => v.y))));
+    for (let y = t; y < b; y++) {
+      const intersections: number[] = [];
+      for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+        const a = p[i],
+          c = p[j];
+        if (a.y > y + 0.5 !== c.y > y + 0.5)
+          intersections.push(
+            a.x + ((y + 0.5 - a.y) * (c.x - a.x)) / (c.y - a.y),
+          );
+      }
+      intersections.sort((a, b) => a - b);
+      for (let i = 0; i + 1 < intersections.length; i += 2)
+        mask.fill(
+          1,
+          y * this.width +
+            clamp(Math.ceil(intersections[i] - 0.5), 0, this.width),
+          y * this.width +
+            clamp(Math.ceil(intersections[i + 1] - 0.5), 0, this.width),
+        );
+    }
+    this.installMask(mask);
+  }
+  selectColor(p: PixelPoint, tolerance: number) {
+    this.deselect();
+    const mask = new Uint8Array(this.width * this.height),
+      seen = mask.slice(),
+      queue = new Int32Array(mask.length);
+    const target = this.sample(p.x, p.y);
+    let head = 0,
+      tail = 0;
+    const add = (x: number, y: number) => {
+      if (x < 0 || y < 0 || x >= this.width || y >= this.height) return;
+      const i = y * this.width + x;
+      if (seen[i]) return;
+      seen[i] = 1;
+      if (
+        this.sample(x, y).every((v, j) => Math.abs(v - target[j]) <= tolerance)
+      ) {
+        mask[i] = 1;
+        queue[tail++] = i;
+      }
+    };
+    add(Math.floor(p.x), Math.floor(p.y));
+    while (head < tail) {
+      const i = queue[head++],
+        x = i % this.width,
+        y = Math.floor(i / this.width);
+      add(x - 1, y);
+      add(x + 1, y);
+      add(x, y - 1);
+      add(x, y + 1);
+    }
+    this.installMask(mask);
+  }
+  moveSelection(dx: number, dy: number) {
+    if (!this.selection) return;
+    dx = Math.round(dx);
+    dy = Math.round(dy);
+    if (!dx && !dy) return;
+    this.pendingSelection = this.selectionState();
+    const r = this.selection,
+      saved = this.pixels.slice(),
+      mask = new Uint8Array(this.width * this.height);
+    for (let y = r.y; y < r.y + r.h; y++)
+      for (let x = r.x; x < r.x + r.w; x++)
+        if (this.inside(x, y)) {
+          mask[y * this.width + x] = 1;
+          this.write(x, y, [0, 0, 0, 0]);
+        }
+    this.deselect();
+    const moved = new Uint8Array(mask.length);
+    for (let y = r.y; y < r.y + r.h; y++)
+      for (let x = r.x; x < r.x + r.w; x++)
+        if (mask[y * this.width + x]) {
+          const xx = x + dx,
+            yy = y + dy;
+          if (!this.inside(xx, yy)) continue;
+          this.blend(xx, yy, this.sample(x, y, saved), 1);
+          moved[yy * this.width + xx] = 1;
+        }
+    this.installMask(moved);
+    this.mark(0, 0, this.width, this.height);
+  }
   private pending: Map<number, Tile> | null = null;
   private past: Edit[] = [];
   private future: Edit[] = [];
@@ -124,6 +344,7 @@ export class RasterSurface {
   begin(copySource = false) {
     if (this.pending) this.commit();
     this.pending = new Map();
+    this.pendingSelection = undefined;
     this.source = copySource ? this.pixels.slice() : null;
     this.smudge = null;
   }
@@ -176,9 +397,18 @@ export class RasterSurface {
     this.pending = null;
     this.source = null;
     this.smudge = null;
-    if (!tiles.length) return false;
+    if (!tiles.length) {
+      this.pendingSelection = undefined;
+      return false;
+    }
     this.future = [];
-    this.past.push({ tiles, bytes });
+    const selectionBefore = this.pendingSelection,
+      selectionAfter = selectionBefore ? this.selectionState() : undefined;
+    bytes +=
+      (selectionBefore?.mask?.byteLength ?? 0) +
+      (selectionAfter?.mask?.byteLength ?? 0);
+    this.pendingSelection = undefined;
+    this.past.push({ tiles, bytes, selectionBefore, selectionAfter });
     let total = this.past.reduce((a, v) => a + v.bytes, 0);
     while (
       this.past.length > HISTORY_LIMIT ||
@@ -191,6 +421,8 @@ export class RasterSurface {
     if (this.pending)
       for (const t of this.pending.values()) this.restore(t, t.before);
     this.pending = null;
+    if (this.pendingSelection) this.restoreSelection(this.pendingSelection);
+    this.pendingSelection = undefined;
     this.source = null;
     this.smudge = null;
   }
@@ -199,6 +431,7 @@ export class RasterSurface {
     const edit = this.past.pop();
     if (!edit) return;
     for (const t of edit.tiles) this.restore(t, t.before);
+    if (edit.selectionBefore) this.restoreSelection(edit.selectionBefore);
     this.future.push(edit);
   }
   redo() {
@@ -206,9 +439,12 @@ export class RasterSurface {
     const edit = this.future.pop();
     if (!edit) return;
     for (const t of edit.tiles) this.restore(t, t.after!);
+    if (edit.selectionAfter) this.restoreSelection(edit.selectionAfter);
     this.past.push(edit);
   }
   setSelection(a: PixelPoint, b: PixelPoint) {
+    this.mask = null;
+    this.outlineCache = null;
     const x = clamp(Math.floor(Math.min(a.x, b.x)), 0, this.width),
       y = clamp(Math.floor(Math.min(a.y, b.y)), 0, this.height),
       r = clamp(Math.ceil(Math.max(a.x, b.x)), 0, this.width),
@@ -222,7 +458,12 @@ export class RasterSurface {
       y >= 0 &&
       x < this.width &&
       y < this.height &&
-      (!r || (x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h))
+      (!r ||
+        (x >= r.x &&
+          y >= r.y &&
+          x < r.x + r.w &&
+          y < r.y + r.h &&
+          (!this.mask || this.mask[y * this.width + x] !== 0)))
     );
   }
   sample(x: number, y: number, source: Uint8ClampedArray = this.pixels): Pixel {
@@ -283,7 +524,19 @@ export class RasterSurface {
     for (let y = t; y <= b; y++)
       for (let x = l; x <= r; x++) {
         if (!this.inside(x, y)) continue;
-        const d = Math.hypot(x + 0.5 - p.x, y + 0.5 - p.y) / radius;
+        const rx = x + 0.5 - p.x,
+          ry = y + 0.5 - p.y;
+        const d =
+          (brush.tool === "marker"
+            ? Math.max(Math.abs(rx), Math.abs(ry))
+            : Math.hypot(rx, ry)) / radius;
+        const hash =
+          (((Math.imul(x + 1, 374761393) ^
+            Math.imul(y + 1, 668265263) ^
+            Math.imul(Math.round(p.x * 53 + p.y * 79), 1274126177)) >>>
+            0) %
+            1009) /
+          1009;
         if (d > 1) continue;
         const h = clamp(brush.hardness, 0, 1),
           coverage =
@@ -292,7 +545,7 @@ export class RasterSurface {
               : h >= 0.999
                 ? 1
                 : clamp((1 - d) / (1 - h), 0, 1);
-        const k = clamp(
+        let k = clamp(
           coverage *
             brush.opacity *
             brush.flow *
@@ -300,6 +553,10 @@ export class RasterSurface {
           0,
           1,
         );
+        if (brush.tool === "airbrush") k *= Math.exp(-4 * d * d) * 0.3;
+        if (brush.tool === "marker") k *= 0.65;
+        if (brush.tool === "chalk") k *= hash > 0.28 ? hash : 0;
+        if (brush.tool === "spray") k *= hash < 0.13 * (1 - d) + 0.02 ? 1 : 0;
         if (!k) continue;
         switch (brush.tool) {
           case "eraser":
@@ -348,12 +605,134 @@ export class RasterSurface {
             );
             break;
           }
+          case "desaturate":
+          case "saturate":
+          case "sponge": {
+            const a = this.sample(x, y),
+              l = a[0] * 0.2126 + a[1] * 0.7152 + a[2] * 0.0722;
+            const strength =
+              brush.tool === "saturate"
+                ? 1.55
+                : brush.tool === "sponge"
+                  ? 0.3
+                  : 0.15;
+            this.mix(
+              x,
+              y,
+              [
+                ...a.slice(0, 3).map((v) => l + (v - l) * strength),
+                a[3],
+              ] as Pixel,
+              k * (brush.tool === "sponge" ? hash : 1),
+            );
+            break;
+          }
+          case "contrast":
+          case "threshold": {
+            const a = this.sample(x, y),
+              l = a[0] * 0.2126 + a[1] * 0.7152 + a[2] * 0.0722;
+            this.mix(
+              x,
+              y,
+              [
+                ...a
+                  .slice(0, 3)
+                  .map((v) =>
+                    brush.tool === "contrast"
+                      ? (v - 128) * 1.45 + 128
+                      : l > 128
+                        ? 255
+                        : 0,
+                  ),
+                a[3],
+              ] as Pixel,
+              k,
+            );
+            break;
+          }
+          case "pattern": {
+            const q = Math.max(2, Math.round(brush.size / 5));
+            this.blend(
+              x,
+              y,
+              (Math.floor(x / q) + Math.floor(y / q)) % 2 === 0
+                ? brush.color
+                : (brush.secondary ?? [255, 255, 255, 255]),
+              k,
+            );
+            break;
+          }
+          case "noise": {
+            const a = this.sample(x, y),
+              delta = (hash - 0.5) * 120;
+            this.mix(x, y, [a[0] + delta, a[1] + delta, a[2] + delta, a[3]], k);
+            break;
+          }
+          case "replace": {
+            const a = this.sample(x, y, src),
+              target = brush.targetColor ?? this.sample(p.x, p.y, src);
+            if (
+              a[3] &&
+              a
+                .slice(0, 3)
+                .every(
+                  (v, i) => Math.abs(v - target[i]) <= (brush.tolerance ?? 28),
+                )
+            )
+              this.mix(
+                x,
+                y,
+                [brush.color[0], brush.color[1], brush.color[2], a[3]],
+                k,
+              );
+            break;
+          }
+          case "pixelate": {
+            const block = Math.max(2, Math.round(brush.size / 5));
+            this.mix(
+              x,
+              y,
+              this.sample(
+                Math.floor(x / block) * block + block / 2,
+                Math.floor(y / block) * block + block / 2,
+                src,
+              ),
+              k,
+            );
+            break;
+          }
+          case "healing":
           case "clone":
             if (brush.cloneSource && brush.cloneStart) {
               const dx = x + brush.cloneSource.x - brush.cloneStart.x,
                 dy = y + brush.cloneSource.y - brush.cloneStart.y;
               if (dx >= 0 && dy >= 0 && dx < this.width && dy < this.height)
-                this.blend(x, y, this.sample(dx, dy, src), k);
+                if (brush.tool === "clone")
+                  this.blend(x, y, this.sample(dx, dy, src), k);
+                else {
+                  const a = this.sample(dx, dy, src),
+                    s = this.sample(
+                      brush.cloneSource.x,
+                      brush.cloneSource.y,
+                      src,
+                    ),
+                    d = this.sample(
+                      brush.cloneStart.x,
+                      brush.cloneStart.y,
+                      src,
+                    );
+                  this.blend(
+                    x,
+                    y,
+                    [
+                      a[0] + d[0] - s[0],
+                      a[1] + d[1] - s[1],
+                      a[2] + d[2] - s[2],
+                      a[3],
+                    ],
+                    k,
+                  );
+                }
             }
             break;
           default:
@@ -421,6 +800,7 @@ export class RasterSurface {
     color: Pixel,
     end: Pixel,
     opacity = 1,
+    mode: "gradient" | "radial-gradient" | "angle-gradient" = "gradient",
   ) {
     const dx = b.x - a.x,
       dy = b.y - a.y,
@@ -428,7 +808,15 @@ export class RasterSurface {
       r = this.selection ?? { x: 0, y: 0, w: this.width, h: this.height };
     for (let y = r.y; y < r.y + r.h; y++)
       for (let x = r.x; x < r.x + r.w; x++) {
-        const t = clamp(((x - a.x) * dx + (y - a.y) * dy) / den, 0, 1);
+        const t =
+          mode === "radial-gradient"
+            ? clamp(Math.hypot(x - a.x, y - a.y) / Math.sqrt(den), 0, 1)
+            : mode === "angle-gradient"
+              ? ((Math.atan2(y - a.y, x - a.x) - Math.atan2(dy, dx)) /
+                  (2 * Math.PI) +
+                  2) %
+                1
+              : clamp(((x - a.x) * dx + (y - a.y) * dy) / den, 0, 1);
         this.blend(
           x,
           y,
@@ -437,6 +825,48 @@ export class RasterSurface {
         );
       }
     this.mark(r.x, r.y, r.w, r.h);
+  }
+  drawShape(a: PixelPoint, b: PixelPoint, brush: RasterBrush) {
+    if (brush.tool === "line") {
+      const p = { ...brush, tool: "brush" as const };
+      this.dab(a, p);
+      this.stroke(a, b, p);
+      return;
+    }
+    const l = Math.min(a.x, b.x),
+      t = Math.min(a.y, b.y),
+      r = Math.max(a.x, b.x),
+      bot = Math.max(a.y, b.y);
+    const cx = (l + r) / 2,
+      cy = (t + bot) / 2,
+      rx = Math.max(0.5, (r - l) / 2),
+      ry = Math.max(0.5, (bot - t) / 2);
+    const ellipse = brush.tool === "ellipse" || brush.tool === "ellipse-fill",
+      filled = brush.tool === "ellipse-fill" || brush.tool === "rect-fill",
+      half = brush.size / 2;
+    for (
+      let y = Math.max(0, Math.floor(t - half));
+      y < Math.min(this.height, Math.ceil(bot + half));
+      y++
+    )
+      for (
+        let x = Math.max(0, Math.floor(l - half));
+        x < Math.min(this.width, Math.ceil(r + half));
+        x++
+      ) {
+        const px = Math.abs(x + 0.5 - cx),
+          py = Math.abs(y + 0.5 - cy);
+        const dist = ellipse
+          ? (Math.hypot(px / rx, py / ry) - 1) * Math.min(rx, ry)
+          : Math.max(px - rx, py - ry);
+        const coverage = clamp(
+          0.5 - (filled ? dist : Math.abs(dist) - half),
+          0,
+          1,
+        );
+        if (coverage) this.blend(x, y, brush.color, coverage * brush.opacity);
+      }
+    this.mark(0, 0, this.width, this.height);
   }
   filter(
     mode: "clear" | "grayscale" | "invert" | "flip-x" | "flip-y" | "alpha-lock",

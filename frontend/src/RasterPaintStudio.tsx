@@ -17,6 +17,21 @@ import {
   ScanLine,
   X,
   Check,
+  Circle,
+  Square,
+  Move,
+  Wand2,
+  Lasso,
+  SprayCan,
+  CircleDot,
+  Grid2X2,
+  Palette,
+  SlidersHorizontal,
+  Highlighter,
+  Minus,
+  Aperture,
+  Sparkles,
+  Contrast,
 } from "lucide-react";
 import { Board, Shape, shape, solid } from "./model";
 import { DialogShell } from "./WorkspaceDialogs";
@@ -44,7 +59,89 @@ const tools = [
   ["sample", "Eyedropper", Pipette],
   ["select", "Rectangular selection", SquareDashed],
   ["gradient", "Linear gradient", ScanLine],
+  ["airbrush", "Airbrush", SprayCan],
+  ["marker", "Marker", Highlighter],
+  ["chalk", "Chalk", Pencil],
+  ["spray", "Spray", Sparkles],
+  ["sponge", "Sponge", Droplets],
+  ["desaturate", "Desaturate", Palette],
+  ["saturate", "Saturate", Palette],
+  ["healing", "Healing brush", Wand2],
+  ["pixelate", "Pixelate", Grid2X2],
+  ["replace", "Color replacement", Palette],
+  ["line", "Line", Minus],
+  ["rectangle", "Rectangle outline", Square],
+  ["ellipse", "Ellipse outline", Circle],
+  ["rect-fill", "Filled rectangle", Square],
+  ["ellipse-fill", "Filled ellipse", CircleDot],
+  ["radial-gradient", "Radial gradient", Aperture],
+  ["angle-gradient", "Angle gradient", Aperture],
+  ["lasso", "Lasso selection", Lasso],
+  ["ellipse-select", "Elliptical selection", Circle],
+  ["wand", "Magic wand", Wand2],
+  ["move-selection", "Move selected pixels", Move],
+  ["pattern", "Pattern brush", Grid2X2],
+  ["noise", "Noise brush", Sparkles],
+  ["contrast", "Contrast brush", Contrast],
+  ["threshold", "Threshold brush", SlidersHorizontal],
 ] as const;
+const categories = [
+  [
+    "Painting",
+    [
+      "brush",
+      "pencil",
+      "airbrush",
+      "marker",
+      "chalk",
+      "spray",
+      "pattern",
+      "eraser",
+    ],
+  ],
+  [
+    "Retouching",
+    [
+      "smudge",
+      "blur",
+      "sharpen",
+      "dodge",
+      "burn",
+      "sponge",
+      "desaturate",
+      "saturate",
+      "clone",
+      "healing",
+      "pixelate",
+      "replace",
+      "noise",
+      "contrast",
+      "threshold",
+    ],
+  ],
+  [
+    "Fill & geometry",
+    [
+      "fill",
+      "gradient",
+      "radial-gradient",
+      "angle-gradient",
+      "line",
+      "rectangle",
+      "ellipse",
+      "rect-fill",
+      "ellipse-fill",
+    ],
+  ],
+  [
+    "Selection & sampling",
+    ["sample", "select", "lasso", "ellipse-select", "wand", "move-selection"],
+  ],
+] as const;
+const selections = ["select", "ellipse-select", "lasso"];
+const gradients = ["gradient", "radial-gradient", "angle-gradient"];
+const shapes = ["line", "rectangle", "ellipse", "rect-fill", "ellipse-fill"];
+const deferred = [...selections, ...gradients, ...shapes, "move-selection"];
 type Props = {
   board: Board;
   layer?: Shape;
@@ -65,6 +162,7 @@ export function RasterPaintStudio({
       start: PixelPoint;
       last: PixelPoint;
       brush: RasterBrush;
+      points: PixelPoint[];
     } | null>(null);
   const [tool, setTool] = useState<RasterTool>("brush"),
     [color, setColor] = useState(
@@ -188,19 +286,26 @@ export function RasterPaintStudio({
     if (!s || !drag.current) return;
     const d = drag.current;
     drag.current = null;
-    if (d.brush.tool === "select") {
-      s.setSelection(d.start, d.last);
-      setSelectionDraft(null);
-    } else if (d.brush.tool === "gradient") {
-      s.gradient(
-        d.start,
-        d.last,
-        d.brush.color,
-        pixelColor(secondary),
-        opacity,
-      );
+    const tool = d.brush.tool;
+    if (tool === "select") s.setSelection(d.start, d.last);
+    else if (tool === "ellipse-select") s.setEllipseSelection(d.start, d.last);
+    else if (tool === "lasso") s.setLasso(d.points);
+    else {
+      if (gradients.includes(tool))
+        s.gradient(
+          d.start,
+          d.last,
+          d.brush.color,
+          pixelColor(secondary),
+          opacity,
+          tool as "gradient" | "radial-gradient" | "angle-gradient",
+        );
+      else if (shapes.includes(tool)) s.drawShape(d.start, d.last, d.brush);
+      else if (tool === "move-selection")
+        s.moveSelection(d.last.x - d.start.x, d.last.y - d.start.y);
       dirtyRef.current = s.commit() || dirtyRef.current;
-    } else dirtyRef.current = s.commit() || dirtyRef.current;
+    }
+    setSelectionDraft(null);
     refresh();
   };
   const start = (e: PointerEvent<HTMLCanvasElement>) => {
@@ -212,7 +317,7 @@ export function RasterPaintStudio({
       setColor(colorHex(s.sample(p.x, p.y)));
       return;
     }
-    if (tool === "clone" && (e.altKey || !cloneSource)) {
+    if (["clone", "healing"].includes(tool) && (e.altKey || !cloneSource)) {
       setCloneSource(p);
       setError(
         "Clone source set. Paint to copy pixels; Alt-click to choose another source.",
@@ -230,7 +335,19 @@ export function RasterPaintStudio({
       pressure,
       cloneSource,
       cloneStart: p,
+      secondary: pixelColor(secondary),
+      targetColor: s.sample(p.x, p.y),
+      tolerance,
     };
+    if (tool === "wand") {
+      s.selectColor(p, tolerance);
+      refresh();
+      return;
+    }
+    if (tool === "move-selection" && !s.selection) {
+      setError("Select pixels first.");
+      return;
+    }
     if (tool === "fill") {
       s.begin();
       s.fill(p, brush.color, tolerance, opacity);
@@ -239,13 +356,17 @@ export function RasterPaintStudio({
       return;
     }
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { start: p, last: p, brush };
-    if (tool === "select") {
+    drag.current = { start: p, last: p, brush, points: [p] };
+    if (selections.includes(tool)) {
       setSelectionDraft({ a: p, b: p });
       return;
     }
-    s.begin(["clone", "blur", "sharpen"].includes(tool));
-    if (tool !== "gradient") {
+    s.begin(
+      ["clone", "healing", "blur", "sharpen", "pixelate", "replace"].includes(
+        tool,
+      ),
+    );
+    if (!deferred.includes(tool)) {
       s.dab(p, brush);
       refresh();
     }
@@ -255,8 +376,10 @@ export function RasterPaintStudio({
       s = engine.current;
     if (!d || !s) return;
     const p = point(e);
-    if (d.brush.tool === "select") setSelectionDraft({ a: d.start, b: p });
-    else if (d.brush.tool !== "gradient") {
+    if (d.brush.tool === "lasso" && d.points.length < 2048) d.points.push(p);
+    if (selections.includes(d.brush.tool) || shapes.includes(d.brush.tool))
+      setSelectionDraft({ a: d.start, b: p });
+    else if (!deferred.includes(d.brush.tool)) {
       s.stroke(d.last, p, d.brush);
       refresh();
     }
@@ -309,6 +432,7 @@ export function RasterPaintStudio({
     }
   }
   const s = engine.current,
+    outline = selectionDraft ? null : s?.selectionOutline(),
     sel = selectionDraft
       ? {
           x: Math.min(selectionDraft.a.x, selectionDraft.b.x),
@@ -376,7 +500,7 @@ export function RasterPaintStudio({
           <button
             disabled={!s}
             onClick={() => {
-              if (s) s.selection = null;
+              if (s) s.deselect();
               refresh();
             }}
           >
@@ -419,9 +543,38 @@ export function RasterPaintStudio({
                 onPointerUp={finish}
                 onPointerCancel={cancel}
               />
-              {sel && s && (
+              {outline && s && (
+                <svg
+                  className="paint-mask-outline"
+                  viewBox={`0 0 ${s.width} ${s.height}`}
+                  aria-hidden="true"
+                >
+                  <path
+                    d={outline}
+                    stroke="#222"
+                    strokeWidth="2.5"
+                    fill="none"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  <path
+                    d={outline}
+                    stroke="#fff"
+                    strokeWidth="1.2"
+                    strokeDasharray="4 4"
+                    fill="none"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </svg>
+              )}
+              {sel && s && !outline && (
                 <div
-                  className="paint-selection"
+                  className={
+                    "paint-selection " +
+                    (selectionDraft &&
+                    ["ellipse", "ellipse-fill", "ellipse-select"].includes(tool)
+                      ? "round"
+                      : "")
+                  }
                   style={{
                     left: (sel.x / s.width) * 100 + "%",
                     top: (sel.y / s.height) * 100 + "%",
@@ -430,7 +583,7 @@ export function RasterPaintStudio({
                   }}
                 />
               )}
-              {cloneSource && s && tool === "clone" && (
+              {cloneSource && s && ["clone", "healing"].includes(tool) && (
                 <div
                   className="clone-source"
                   style={{
@@ -442,7 +595,25 @@ export function RasterPaintStudio({
             </div>
           </div>
           <aside className="paint-properties">
-            <h3>{tools.find((t) => t[0] === tool)?.[1]}</h3>
+            <h3>Tool · {tools.length} available</h3>
+            <select
+              aria-label="Raster tool"
+              value={tool}
+              onChange={(e) => {
+                setTool(e.target.value as RasterTool);
+                setError("");
+              }}
+            >
+              {categories.map(([category, ids]) => (
+                <optgroup key={category} label={category}>
+                  {ids.map((id) => (
+                    <option key={id} value={id}>
+                      {tools.find((t) => t[0] === id)?.[1]}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
             <label>
               Foreground{" "}
               <input
@@ -452,7 +623,7 @@ export function RasterPaintStudio({
                 onChange={(e) => setColor(e.target.value)}
               />
             </label>
-            {tool === "gradient" && (
+            {(gradients.includes(tool) || tool === "pattern") && (
               <label>
                 End color{" "}
                 <input
@@ -500,7 +671,7 @@ export function RasterPaintStudio({
               />{" "}
               Stylus pressure
             </label>
-            {tool === "fill" && (
+            {["fill", "wand", "replace"].includes(tool) && (
               <label>
                 Tolerance{" "}
                 <input
@@ -514,7 +685,7 @@ export function RasterPaintStudio({
                 <b>{tolerance}</b>
               </label>
             )}
-            {tool === "clone" && (
+            {["clone", "healing"].includes(tool) && (
               <small>Click to set source. Alt-click to change it.</small>
             )}
             {tool === "select" && (

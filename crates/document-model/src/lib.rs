@@ -15,6 +15,44 @@ pub struct Document {
     pub tracks: Vec<Track>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markers: Option<Vec<Marker>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub components: Option<Vec<ComponentDefinition>>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentDefinition {
+    pub id: String,
+    pub name: String,
+    pub variants: Vec<ComponentVariant>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentVariant {
+    pub id: String,
+    pub name: String,
+    pub width: f64,
+    pub height: f64,
+    pub objects: Vec<Object>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constraints: Option<std::collections::HashMap<String, ComponentConstraint>>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ComponentConstraint {
+    pub horizontal: String,
+    pub vertical: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentLink {
+    pub component_id: String,
+    pub variant_id: String,
+    pub instance_id: String,
+    pub node_id: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub overrides: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Marker {
@@ -146,6 +184,8 @@ pub struct Object {
     pub text_runs: Option<Vec<TextRun>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sketch_style: Option<SketchStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<ComponentLink>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -416,6 +456,135 @@ impl Document {
             || self.name.len() > 10_000
         {
             return Err("Unsupported document schema".into());
+        }
+        let mut definitions = std::collections::HashMap::new();
+        let mut total = 0;
+        if let Some(components) = &self.components {
+            if components.len() > 128 {
+                return Err("Component limit exceeded".into());
+            }
+            for c in components {
+                if c.id.len() > 200
+                    || c.name.len() > 200
+                    || c.variants.is_empty()
+                    || c.variants.len() > 32
+                    || definitions.contains_key(&c.id)
+                {
+                    return Err("Invalid component".into());
+                }
+                let mut variants = std::collections::HashMap::new();
+                for v in &c.variants {
+                    total += v.objects.len();
+                    if total > 10000
+                        || v.id.len() > 200
+                        || v.name.len() > 200
+                        || v.objects.is_empty()
+                        || v.objects.len() > 512
+                        || v.objects.iter().any(|s| s.component.is_some())
+                        || variants.contains_key(&v.id)
+                    {
+                        return Err("Invalid component variant".into());
+                    }
+                    let master = Document {
+                        version: 1,
+                        id: "master".into(),
+                        name: "Component".into(),
+                        boards: vec![Artboard {
+                            id: "component-validation-board".into(),
+                            name: "Master".into(),
+                            width: v.width,
+                            height: v.height,
+                            objects: v.objects.clone(),
+                            background: None,
+                            background_opacity: None,
+                            page_name: None,
+                            page_id: None,
+                            page_x: None,
+                            page_y: None,
+                        }],
+                        active_board: "component-validation-board".into(),
+                        duration: 1.,
+                        fps: 30.,
+                        tracks: vec![],
+                        markers: None,
+                        components: None,
+                    };
+                    master.validate()?;
+                    if let Some(constraints) = &v.constraints {
+                        let modes = ["scale", "start", "end", "center", "stretch"];
+                        if constraints.iter().any(|(id, c)| {
+                            !v.objects.iter().any(|o| &o.id == id)
+                                || !modes.contains(&c.horizontal.as_str())
+                                || !modes.contains(&c.vertical.as_str())
+                        }) {
+                            return Err("Invalid component constraints".into());
+                        }
+                    }
+                    variants.insert(
+                        &v.id,
+                        v.objects.iter().map(|o| &o.id).collect::<HashSet<_>>(),
+                    );
+                }
+                definitions.insert(&c.id, variants);
+            }
+        }
+        let mut instances = std::collections::HashMap::new();
+        for b in &self.boards {
+            for s in &b.objects {
+                if let Some(c) = &s.component {
+                    let keys = [
+                        "name",
+                        "x",
+                        "y",
+                        "w",
+                        "h",
+                        "rotation",
+                        "opacity",
+                        "fill",
+                        "stroke",
+                        "strokeWidth",
+                        "hidden",
+                        "locked",
+                        "radius",
+                        "points",
+                        "closed",
+                        "d",
+                        "text",
+                        "fontSize",
+                        "regions",
+                        "clipRegions",
+                        "evenOdd",
+                        "brush",
+                        "imageData",
+                        "appearance",
+                        "typography",
+                        "textRuns",
+                        "sketchStyle",
+                    ];
+                    if [&c.component_id, &c.variant_id, &c.instance_id, &c.node_id]
+                        .iter()
+                        .any(|v| v.len() > 200)
+                        || ![c.x, c.y].iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+                        || !(1.0..=16384.0).contains(&c.w)
+                        || !(1.0..=16384.0).contains(&c.h)
+                        || c.overrides.iter().any(|v| !keys.contains(&v.as_str()))
+                        || c.overrides.iter().collect::<HashSet<_>>().len() != c.overrides.len()
+                        || !definitions
+                            .get(&c.component_id)
+                            .and_then(|v| v.get(&c.variant_id))
+                            .is_some_and(|nodes| nodes.contains(&c.node_id))
+                    {
+                        return Err("Invalid component instance".into());
+                    }
+                    let signature = (&b.id, &c.component_id, &c.variant_id, c.x, c.y, c.w, c.h);
+                    let entry = instances
+                        .entry(&c.instance_id)
+                        .or_insert_with(|| (signature, HashSet::new()));
+                    if entry.0 != signature || !entry.1.insert(&c.node_id) {
+                        return Err("Inconsistent component instance".into());
+                    }
+                }
+            }
         }
         let mut ids = HashSet::new();
         let mut objects = HashSet::new();
@@ -730,6 +899,18 @@ mod tests {
         let d = Document::from_json(source).unwrap();
         assert_eq!(d, Document::from_json(&d.to_json().unwrap()).unwrap());
         assert!(Document::from_json(&source.replace("\"version\":1", "\"version\":2")).is_err());
+    }
+    #[test]
+    fn live_component_round_trip() {
+        let mut value:serde_json::Value=serde_json::from_str(r##"{"version":1,"id":"doc","name":"Fixture","boards":[{"id":"b","name":"Board","width":400,"height":300,"objects":[{"id":"leaf","name":"Rect","kind":"rect","x":10,"y":20,"w":100,"h":50,"rotation":0,"opacity":1,"fill":{"kind":"solid","color":"#ff0000"},"stroke":"none","strokeWidth":0,"hidden":false,"locked":false,"radius":0,"points":[],"closed":false,"d":"","text":"","fontSize":20}]}],"activeBoard":"b","duration":5,"fps":30,"tracks":[]}"##).unwrap();
+        let mut node = value["boards"][0]["objects"][0].clone();
+        node["id"] = "node".into();
+        value["components"] = serde_json::json!([{"id":"c","name":"Button","variants":[{"id":"v","name":"Default","width":120,"height":70,"objects":[node],"constraints":{"node":{"horizontal":"stretch","vertical":"start"}}}]}]);
+        value["boards"][0]["objects"][0]["component"] = serde_json::json!({"componentId":"c","variantId":"v","instanceId":"i","nodeId":"node","x":0,"y":0,"w":120,"h":70,"overrides":["fill"]});
+        let d = Document::from_json(&value.to_string()).unwrap();
+        assert_eq!(d, Document::from_json(&d.to_json().unwrap()).unwrap());
+        value["boards"][0]["objects"][0]["component"]["nodeId"] = "missing".into();
+        assert!(Document::from_json(&value.to_string()).is_err());
     }
     #[test]
     fn rich_ranges_and_clipping_round_trip() {

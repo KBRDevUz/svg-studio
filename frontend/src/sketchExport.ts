@@ -1,3 +1,4 @@
+import { materializeComponent } from "./components";
 import { zipSync, strToU8 } from "fflate";
 import {
   Document,
@@ -659,6 +660,171 @@ export function exportSketch(doc: Document): SketchExport {
     report.imported++;
     return layer;
   }
+  const symbols = new Map<
+    string,
+    { symbolID: string; nodes: Map<string, string>; compatible: boolean }
+  >();
+  const masterLayers: J[] = [];
+  let masterX = 0;
+  for (const c of doc.components ?? [])
+    for (const v of c.variants) {
+      const symbolID = uuid(),
+        nodes = new Map<string, string>(),
+        layers: J[] = [];
+      let compatible = true;
+      for (const node of v.objects) {
+        const layer = encodeShape(node, 0, 0);
+        if (!layer) {
+          compatible = false;
+          continue;
+        }
+        nodes.set(node.id, layer.do_objectID);
+        if (layer._class === "group" || layer._class === "shapeGroup")
+          compatible = false;
+        layers.push(layer);
+      }
+      symbols.set(c.id + "/" + v.id, { symbolID, nodes, compatible });
+      masterLayers.push({
+        ...base(
+          "symbolMaster",
+          c.name + " / " + v.name,
+          masterX,
+          0,
+          v.width,
+          v.height,
+        ),
+        ...container(),
+        symbolID,
+        allowsOverrides: true,
+        overrideProperties: [],
+        // Standard Sketch userInfo is ignored by other editors. SVG Studio can
+        // reconstruct variant families and app-specific constraints on reimport.
+        ...(compatible
+          ? {
+              userInfo: {
+                "uz.kbrdev.svgstudio": {
+                  version: 1,
+                  componentKey: c.id,
+                  componentName: c.name,
+                  variantName: v.name,
+                  nodeKeys: v.objects.map((s) => s.id),
+                  constraints: v.constraints ?? {},
+                },
+              },
+            }
+          : {}),
+        backgroundColor: color("#ffffff", 0),
+        hasBackgroundColor: false,
+        includeBackgroundColorInExport: false,
+        includeBackgroundColorInInstance: false,
+        isFlowHome: false,
+        resizesContent: false,
+        layers,
+      });
+      if (v.constraints && Object.keys(v.constraints).length)
+        note(
+          "partial",
+          c.name + " / " + v.name,
+          "SVG Studio responsive constraints retained in custom metadata; Sketch resizing constraints are not mapped.",
+        );
+      masterX += v.width + 80;
+    }
+  function encodeInstance(leaves: Shape[], ox: number, oy: number): J | null {
+    const link = leaves[0]?.component;
+    if (!link) return null;
+    const c = doc.components?.find((c) => c.id === link.componentId),
+      v = c?.variants.find((v) => v.id === link.variantId),
+      sym = symbols.get(link.componentId + "/" + link.variantId);
+    if (
+      !c ||
+      !v ||
+      !sym?.compatible ||
+      leaves.length !== v.objects.length ||
+      Math.abs(link.w - v.width) > 0.0001 ||
+      Math.abs(link.h - v.height) > 0.0001
+    )
+      return null;
+    const expected = materializeComponent(
+      c,
+      v,
+      link.x,
+      link.y,
+      link.w,
+      link.h,
+      link.instanceId,
+    );
+    const overrideValues: J[] = [];
+    const equal = (a: any, b: any) => JSON.stringify(a) === JSON.stringify(b);
+    const keys = [
+      "kind",
+      "x",
+      "y",
+      "w",
+      "h",
+      "rotation",
+      "opacity",
+      "fill",
+      "stroke",
+      "strokeWidth",
+      "locked",
+      "radius",
+      "points",
+      "closed",
+      "d",
+      "fontSize",
+      "regions",
+      "clipRegions",
+      "evenOdd",
+      "brush",
+      "imageData",
+      "appearance",
+      "typography",
+      "textRuns",
+      "sketchStyle",
+    ] as const;
+    for (let i = 0; i < leaves.length; i++) {
+      const s = leaves[i],
+        n = expected[i],
+        id = s.component?.nodeId;
+      if (
+        id !== n.component?.nodeId ||
+        !id ||
+        keys.some((k) => !equal(s[k], n[k]))
+      )
+        return null;
+      const node = sym.nodes.get(id)!;
+      if (s.text !== n.text) {
+        if (s.kind !== "text") return null;
+        overrideValues.push({
+          _class: "overrideValue",
+          overrideName: node + "_stringValue",
+          value: s.text,
+        });
+      }
+      if (s.hidden !== n.hidden)
+        overrideValues.push({
+          _class: "overrideValue",
+          overrideName: node + "_isVisible",
+          value: !s.hidden,
+        });
+    }
+    report.imported += leaves.length;
+    return {
+      ...base(
+        "symbolInstance",
+        c.name + " / " + v.name,
+        link.x - ox,
+        link.y - oy,
+        link.w,
+        link.h,
+      ),
+      symbolID: sym.symbolID,
+      overrideValues,
+      scale: 1,
+      horizontalSpacing: 0,
+      verticalSpacing: 0,
+    };
+  }
   function encodeGroup(
     objects: Shape[],
     depth: number,
@@ -680,8 +846,26 @@ export function exportSketch(doc: Document): SketchExport {
       let j = i + 1;
       while (j < objects.length && objects[j].groupPath?.[depth]?.id === g.id)
         j++;
-      const members = objects.slice(i, j),
-        boxes = members.map(bounds),
+      const members = objects.slice(i, j);
+      if (
+        s.component &&
+        members.every(
+          (m) => m.component?.instanceId === s.component!.instanceId,
+        )
+      ) {
+        const native = encodeInstance(members, ox, oy);
+        if (native) {
+          out.push(native);
+          i = j;
+          continue;
+        }
+        note(
+          "partial",
+          g.name,
+          "Unsupported instance resize, override or structure exported as editable group; master retained on Components page.",
+        );
+      }
+      const boxes = members.map(bounds),
         x = Math.min(...boxes.map((b) => b.left)),
         y = Math.min(...boxes.map((b) => b.top)),
         w = Math.max(1, Math.max(...boxes.map((b) => b.right)) - x),
@@ -759,6 +943,29 @@ export function exportSketch(doc: Document): SketchExport {
       _ref_class: "MSImmutablePage",
       _ref: "pages/" + id,
     });
+  }
+  if (masterLayers.length) {
+    const id = uuid(),
+      page = {
+        ...base("page", "Components", 0, 0, 0, 0),
+        ...container(),
+        do_objectID: id,
+        layers: masterLayers,
+      };
+    pagesAndArtboards[id] = { name: "Components", artboards: {} };
+    json("pages/" + id + ".json", page);
+    pages.push({
+      _class: "MSJSONFileReference",
+      _ref_class: "MSImmutablePage",
+      _ref: "pages/" + id,
+    });
+    note(
+      "info",
+      "Components",
+      "Exported " +
+        masterLayers.length +
+        " native symbol masters. Each SVG Studio variant is a Sketch symbol master.",
+    );
   }
   // Format compatibility fields are required by the public Sketch schema. Mark the exported file as third-party generated in commit.
   const version = {

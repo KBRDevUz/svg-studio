@@ -1,3 +1,5 @@
+import { linkImportedInstance } from "./components";
+import type { ComponentDefinition } from "./model";
 import { unzipSync, strFromU8 } from "fflate";
 import {
   Board,
@@ -267,6 +269,18 @@ export function importSketch(
   const doc = newDocument();
   doc.name = fileName.replace(/\.sketch$/i, "");
   doc.boards = [];
+  const linked: {
+    symbolId: string;
+    board: Board;
+    leaves: Shape[];
+    name: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    instanceId: string;
+  }[] = [];
+  let indexingMasters = false;
   let objects = 0,
     embedded = 0;
   const imageCache = new Map<string, string>();
@@ -555,8 +569,20 @@ export function importSketch(
         if (k.startsWith(lid + "/")) local.set(k.slice(lid.length + 1), v);
       for (const ov of arr(layer.overrideValues).map(rec)) {
         const key = str(ov.overrideName),
-          match = /^([^/]+)_(stringValue|isVisible)$/.exec(key);
-        if (match) local.set(key, ov.value);
+          match =
+            /^([^/]+(?:\/[^/]+){0,7})_(stringValue|isVisible|symbolID|layerStyle|textStyle|image)$/.exec(
+              key,
+            );
+        if (
+          match &&
+          ((match[2] === "isVisible" && typeof ov.value === "boolean") ||
+            (match[2] === "image" && typeof rec(ov.value)._ref === "string") ||
+            (["stringValue", "symbolID", "layerStyle", "textStyle"].includes(
+              match[2],
+            ) &&
+              typeof ov.value === "string"))
+        )
+          local.set(key, ov.value);
         else
           note(
             "partial",
@@ -585,11 +611,33 @@ export function importSketch(
         if (!visible) s.hidden = true;
         if (layer.isLocked === true) s.locked = true;
       }
-      note(
-        "partial",
-        name,
-        "Symbol expanded into editable layers; live symbol linkage is not retained.",
-      );
+      // Only top-level, unrotated, uniformly scaled instances have a reliable editable frame.
+      if (
+        !indexingMasters &&
+        !chain.length &&
+        Math.abs(here.angle) < 0.0001 &&
+        (here.flip ?? 1) === 1 &&
+        Math.abs(scaleX - scaleY) < 0.001 &&
+        board.objects.length > start
+      )
+        linked.push({
+          symbolId,
+          board,
+          leaves: board.objects.slice(start),
+          name,
+          x: t.x,
+          y: t.y,
+          w: m.w * (t.scale ?? 1),
+          h: m.h * (t.scale ?? 1),
+          instanceId: group.id,
+        });
+      else if (!indexingMasters && !chain.length)
+        note(
+          "partial",
+          name,
+          "Transformed symbol flattened into editable layers; live frame unavailable.",
+        );
+
       return;
     }
     if (cls === "group" || cls === "shapeGroup" || cls === "symbolMaster") {
@@ -919,7 +967,7 @@ export function importSketch(
         }
       }
     } else if (cls === "bitmap") {
-      const ref = str(rec(layer.image)._ref),
+      const ref = str(rec(overrides.get(lid + "_image") ?? layer.image)._ref),
         file = files[ref] ?? files["images/" + ref];
       if (!file) {
         note("unsupported", name, "Missing embedded bitmap");
@@ -986,7 +1034,9 @@ export function importSketch(
       pageId = str(page.do_objectID, pageName).slice(0, 200),
       pageLabel = str(page.name, "Page").slice(0, 200),
       layers = arr(page.layers).map(rec),
-      rootLayers = layers.filter((l) => l._class !== "artboard");
+      rootLayers = layers.filter(
+        (l) => l._class !== "artboard" && l._class !== "symbolMaster",
+      );
     for (const layer of layers.filter((l) => l._class === "artboard")) {
       if (doc.boards.length >= 100)
         throw Error("Sketch artboard count exceeds limit");
@@ -1042,6 +1092,149 @@ export function importSketch(
       doc.boards.push(board);
     }
   }
+  // Import masters independently of page placement and retain local variants for
+  // supported instances; nested or unsupported geometry stays editable and reported.
+  const library: ComponentDefinition[] = [];
+  const exportedGroups = new Map<string, ComponentDefinition>();
+
+  indexingMasters = true;
+  for (const [symbolId, master] of symbols) {
+    if (library.length >= 128) {
+      note(
+        "partial",
+        "Symbols",
+        "Component library limit reached; remaining symbols remain flattened.",
+      );
+      break;
+    }
+    const f = frame(master),
+      tmp: Board = {
+        id: uid(),
+        name: "Master",
+        width: f.w,
+        height: f.h,
+        objects: [],
+      };
+    const oldImported = report.imported,
+      oldPartial = report.partial,
+      oldUnsupported = report.unsupported,
+      oldNotes = report.notes.length;
+    walkSiblings(arr(master.layers), tmp, origin, [], 0, 1, [symbolId]);
+    const incomplete = report.unsupported > oldUnsupported;
+    report.imported = oldImported;
+    report.partial = oldPartial;
+    report.unsupported = oldUnsupported;
+    report.notes.length = oldNotes;
+    if (incomplete || !tmp.objects.length || tmp.objects.length > 512) {
+      note(
+        "partial",
+        str(master.name, "Symbol"),
+        "Master could not be represented completely; instances remain editable groups.",
+      );
+      continue;
+    }
+    const metadata = rec(rec(master.userInfo)["uz.kbrdev.svgstudio"]),
+      key = str(metadata.componentKey).slice(0, 200);
+    const group = key ? exportedGroups.get(key) : undefined;
+    const layerNodes = arr(metadata.nodeKeys),
+      isTrusted =
+        metadata.version === 1 &&
+        layerNodes.length === tmp.objects.length &&
+        layerNodes.every((v) => typeof v === "string" && v.length <= 190) &&
+        new Set(layerNodes).size === layerNodes.length;
+    const v = {
+      id: uid(),
+      name: isTrusted
+        ? str(metadata.variantName, "Default").slice(0, 200)
+        : "Default",
+      width: f.w,
+      height: f.h,
+      objects: tmp.objects.map((s, i) => ({
+        ...s,
+        id: isTrusted ? "node-" + String(layerNodes[i]) : s.id,
+        groupPath: undefined,
+      })),
+      constraints:
+        undefined as import("./model").ComponentVariant["constraints"],
+    };
+    if (isTrusted) {
+      const cs = rec(metadata.constraints);
+      for (let i = 0; i < v.objects.length; i++) {
+        const r = rec(cs[String(layerNodes[i])]);
+        const modes = ["scale", "start", "end", "center", "stretch"];
+        if (
+          modes.includes(str(r.horizontal)) &&
+          modes.includes(str(r.vertical))
+        )
+          v.constraints = {
+            ...v.constraints,
+            [v.objects[i].id]: {
+              horizontal: r.horizontal as import("./model").ConstraintMode,
+              vertical: r.vertical as import("./model").ConstraintMode,
+            },
+          };
+      }
+    }
+    const c: ComponentDefinition =
+      group && isTrusted && group.variants.length < 32
+        ? group
+        : {
+            id: uid(),
+            name: (isTrusted
+              ? str(metadata.componentName, str(master.name, "Symbol"))
+              : str(master.name, "Symbol")
+            ).slice(0, 200),
+            variants: [],
+          };
+    c.variants.push(v);
+    if (!library.includes(c)) library.push(c);
+    if (isTrusted && key && !exportedGroups.has(key))
+      exportedGroups.set(key, c);
+
+    for (const p of linked.filter((p) => p.symbolId === symbolId)) {
+      // Match current board leaves by ID because outer masks may have replaced objects.
+      const leaves = p.leaves
+        .map((s) => p.board.objects.find((o) => o.id === s.id))
+        .filter((s): s is Shape => !!s);
+      const result = linkImportedInstance(
+        c,
+        v,
+        leaves,
+        p.x,
+        p.y,
+        p.w,
+        p.h,
+        p.instanceId,
+      );
+      if (!result) {
+        note(
+          "partial",
+          p.name,
+          "Symbol structure differs from master; retained as editable group.",
+        );
+        continue;
+      }
+      const replacements = new Map(result.map((s) => [s.id, s]));
+      p.board.objects = p.board.objects.map((s) => replacements.get(s.id) ?? s);
+      note("info", p.name, "Linked editable symbol instance retained.");
+    }
+  }
+  for (const p of linked)
+    if (!p.board.objects.some((s) => s.component?.instanceId === p.instanceId))
+      note(
+        "partial",
+        p.name,
+        "Live symbol link not retained; editable layers preserved.",
+      );
+  if (library.length) doc.components = library;
+  if (!doc.boards.length && library.length)
+    doc.boards.push({
+      id: uid(),
+      name: "Artboard 1",
+      width: 960,
+      height: 640,
+      objects: [],
+    });
   if (!doc.boards.length) throw Error("No usable Sketch artboards");
   doc.activeBoard = doc.boards[0].id;
   return { document: parseDocument(JSON.stringify(doc)), report };

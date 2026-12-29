@@ -91,3 +91,121 @@ describe("Raster paint engine", () => {
     expect(() => new RasterSurface(1600, 100)).toThrow();
   });
 });
+
+it("uses nonrectangular selection masks and contiguous magic wand, moves selected pixels with undo", () => {
+  const s = new RasterSurface(32, 32);
+  s.setEllipseSelection({ x: 2, y: 2 }, { x: 18, y: 18 });
+  s.begin();
+  s.filter("alpha-lock", [255, 0, 0, 255]);
+  s.fill({ x: 10, y: 10 }, [255, 0, 0, 255], 255);
+  s.commit();
+  expect(s.sample(2, 2)[3]).toBe(0);
+  expect(s.sample(10, 10)[3]).toBe(255);
+  s.selectColor({ x: 10, y: 10 }, 0);
+  s.begin();
+  s.moveSelection(10, 0);
+  s.commit();
+  expect(s.sample(5, 10)[3]).toBe(0);
+  expect(s.sample(20, 10)[0]).toBe(255);
+  s.undo();
+  expect(s.sample(5, 10)[3]).toBe(255);
+  s.setLasso([
+    { x: 0, y: 0 },
+    { x: 24, y: 0 },
+    { x: 0, y: 24 },
+  ]);
+  s.begin();
+  s.filter("clear");
+  s.commit();
+  expect(s.sample(4, 4)[3]).toBe(0);
+  expect(s.sample(15, 15)[3]).toBe(255);
+});
+it("renders shape fills, outlines and angular/radial gradients as actual pixels", () => {
+  const s = new RasterSurface(32, 32);
+  s.begin();
+  s.drawShape(
+    { x: 4, y: 4 },
+    { x: 20, y: 20 },
+    { ...brush, tool: "ellipse-fill" },
+  );
+  s.commit();
+  expect(s.sample(12, 12)[3]).toBe(255);
+  expect(s.sample(4, 4)[3]).toBe(0);
+  s.begin();
+  s.drawShape(
+    { x: 3, y: 3 },
+    { x: 29, y: 29 },
+    { ...brush, tool: "rectangle", size: 2, color: [0, 0, 255, 255] },
+  );
+  s.commit();
+  expect(s.sample(3, 12)[2]).toBe(255);
+  expect(s.sample(12, 12)[0]).toBe(255);
+  s.begin();
+  s.gradient(
+    { x: 16, y: 16 },
+    { x: 24, y: 16 },
+    [255, 0, 0, 255],
+    [0, 0, 255, 255],
+    1,
+    "radial-gradient",
+  );
+  s.commit();
+  expect(s.sample(16, 16)[0]).toBe(255);
+  expect(s.sample(24, 16)[2]).toBe(255);
+  s.begin();
+  s.gradient(
+    { x: 16, y: 16 },
+    { x: 24, y: 16 },
+    [255, 0, 0, 255],
+    [0, 0, 255, 255],
+    1,
+    "angle-gradient",
+  );
+  s.commit();
+  expect(s.sample(24, 16)[0]).toBe(255);
+  expect(s.sample(8, 16)[0]).toBeCloseTo(128, 0);
+});
+it.each([
+  "airbrush",
+  "marker",
+  "chalk",
+  "spray",
+  "pattern",
+  "noise",
+  "desaturate",
+  "saturate",
+  "sponge",
+  "contrast",
+  "threshold",
+  "pixelate",
+  "replace",
+  "healing",
+] as const)("applies %s and reverses all edited pixels", (tool) => {
+  const s = new RasterSurface(48, 48);
+  s.begin();
+  s.gradient(
+    { x: 0, y: 0 },
+    { x: 48, y: 48 },
+    [140, 30, 90, 255],
+    [20, 200, 60, 255],
+  );
+  s.commit();
+  const before = s.pixels.slice();
+  s.begin(true);
+  s.dab(
+    { x: 24, y: 24 },
+    {
+      ...brush,
+      tool,
+      size: 24,
+      cloneSource: { x: 9, y: 9 },
+      cloneStart: { x: 24, y: 24 },
+      targetColor: s.sample(24, 24),
+      tolerance: 255,
+    },
+  );
+  expect(s.commit()).toBe(true);
+  expect(s.pixels).not.toEqual(before);
+  s.undo();
+  expect(s.pixels).toEqual(before);
+});

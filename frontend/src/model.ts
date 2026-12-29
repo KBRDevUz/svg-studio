@@ -96,6 +96,72 @@ export type Kind =
   | "path"
   | "text"
   | "image";
+export const componentOverrideKeys = [
+  "name",
+  "x",
+  "y",
+  "w",
+  "h",
+  "rotation",
+  "opacity",
+  "fill",
+  "stroke",
+  "strokeWidth",
+  "hidden",
+  "locked",
+  "radius",
+  "points",
+  "closed",
+  "d",
+  "text",
+  "fontSize",
+  "regions",
+  "clipRegions",
+  "evenOdd",
+  "brush",
+  "imageData",
+  "appearance",
+  "typography",
+  "textRuns",
+  "sketchStyle",
+] as const;
+export type ComponentOverride = (typeof componentOverrideKeys)[number];
+export type ComponentLink = {
+  componentId: string;
+  variantId: string;
+  instanceId: string;
+  nodeId: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  overrides: ComponentOverride[];
+};
+export const constraintModes = [
+  "scale",
+  "start",
+  "end",
+  "center",
+  "stretch",
+] as const;
+export type ConstraintMode = (typeof constraintModes)[number];
+export type ComponentConstraint = {
+  horizontal: ConstraintMode;
+  vertical: ConstraintMode;
+};
+export type ComponentVariant = {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  objects: Shape[];
+  constraints?: Record<string, ComponentConstraint>;
+};
+export type ComponentDefinition = {
+  id: string;
+  name: string;
+  variants: ComponentVariant[];
+};
 export type Shape = {
   id: string;
   name: string;
@@ -127,6 +193,7 @@ export type Shape = {
   typography?: Typography;
   textRuns?: TextRun[];
   sketchStyle?: { id: string; name: string };
+  component?: ComponentLink;
 };
 export type Keyframe = {
   time: number;
@@ -174,6 +241,7 @@ export type Document = {
   fps: number;
   tracks: Track[];
   markers?: { id: string; time: number; label: string }[];
+  components?: ComponentDefinition[];
 };
 export const uid = () =>
   globalThis.crypto.randomUUID?.() ??
@@ -696,6 +764,128 @@ export function parseDocument(raw: string): Document {
       ))
   )
     throw Error("Invalid timeline markers");
+  const definitions = new Map<string, Map<string, Set<string>>>();
+  if (d.components !== undefined) {
+    if (!Array.isArray(d.components) || d.components.length > 128)
+      throw Error("Invalid component library");
+    let count = 0;
+    for (const c of d.components) {
+      if (
+        !record(c) ||
+        !str(c.id, 200) ||
+        definitions.has(c.id) ||
+        !str(c.name, 200) ||
+        !Array.isArray(c.variants) ||
+        !c.variants.length ||
+        c.variants.length > 32
+      )
+        throw Error("Invalid component");
+      const variants = new Map<string, Set<string>>();
+      definitions.set(c.id, variants);
+      for (const v of c.variants) {
+        if (
+          !record(v) ||
+          !str(v.id, 200) ||
+          variants.has(v.id) ||
+          !str(v.name, 200) ||
+          !num(v.width) ||
+          !num(v.height) ||
+          v.width < 1 ||
+          v.height < 1 ||
+          v.width > 16384 ||
+          v.height > 16384 ||
+          !Array.isArray(v.objects) ||
+          !v.objects.length ||
+          v.objects.length > 512 ||
+          v.objects.some((o) => !record(o) || o.component !== undefined)
+        )
+          throw Error("Invalid component variant");
+        count += v.objects.length;
+        if (count > 10000) throw Error("Component node budget exceeded");
+        parseDocument(
+          JSON.stringify({
+            version: 1,
+            id: "master",
+            name: "Component",
+            boards: [
+              {
+                id: "component-validation-board",
+                name: "Master",
+                width: v.width,
+                height: v.height,
+                objects: v.objects,
+              },
+            ],
+            activeBoard: "component-validation-board",
+            duration: 1,
+            fps: 30,
+            tracks: [],
+          }),
+        );
+        if (
+          v.constraints !== undefined &&
+          (!record(v.constraints) ||
+            Object.entries(v.constraints).some(
+              ([id, c]) =>
+                !(v.objects as Record<string, unknown>[]).some(
+                  (o) => o.id === id,
+                ) ||
+                !record(c) ||
+                !constraintModes.includes(c.horizontal as ConstraintMode) ||
+                !constraintModes.includes(c.vertical as ConstraintMode),
+            ))
+        )
+          throw Error("Invalid component constraints");
+        variants.set(v.id, new Set(v.objects.map((o) => o.id)));
+      }
+    }
+  }
+  const instances = new Map<
+    string,
+    { signature: string; nodes: Set<string> }
+  >();
+  for (const b of d.boards)
+    for (const s of b.objects) {
+      const c = s.component;
+      if (c === undefined) continue;
+      if (
+        !record(c) ||
+        !["componentId", "variantId", "instanceId", "nodeId"].every((k) =>
+          str(c[k], 200),
+        ) ||
+        ![c.x, c.y, c.w, c.h].every(num) ||
+        Number(c.w) < 1 ||
+        Number(c.h) < 1 ||
+        Number(c.w) > 16384 ||
+        Number(c.h) > 16384 ||
+        !Array.isArray(c.overrides) ||
+        c.overrides.some((k) => !componentOverrideKeys.includes(k)) ||
+        new Set(c.overrides).size !== c.overrides.length ||
+        !definitions
+          .get(c.componentId as string)
+          ?.get(c.variantId as string)
+          ?.has(c.nodeId as string)
+      )
+        throw Error("Invalid component instance");
+      const key = c.instanceId as string,
+        signature = JSON.stringify([
+          b.id,
+          c.componentId,
+          c.variantId,
+          c.x,
+          c.y,
+          c.w,
+          c.h,
+        ]);
+      const entry = instances.get(key) ?? {
+        signature,
+        nodes: new Set<string>(),
+      };
+      if (entry.signature !== signature || entry.nodes.has(c.nodeId as string))
+        throw Error("Inconsistent component instance");
+      entry.nodes.add(c.nodeId as string);
+      instances.set(key, entry);
+    }
   return d as unknown as Document;
 }
 export function interpolated(s: Shape, tracks: Track[], time: number): Shape {
