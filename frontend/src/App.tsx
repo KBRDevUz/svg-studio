@@ -9,9 +9,17 @@ import { attachTextPath } from "./textPath";
 import { applyAlphaMask } from "./alphaMask";
 import { ComponentStudio } from "./ComponentStudio";
 import { reconcileComponents } from "./components";
-import { useState, useEffect, useRef, useCallback } from "react";
+import {
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  lazy,
+  Suspense,
+} from "react";
 import {
   MousePointer2,
+  LibraryBig,
   MousePointer,
   Hand,
   Square,
@@ -139,6 +147,7 @@ import { Inspector } from "./Inspector";
 import { Timeline } from "./Timeline";
 import { exampleDocument } from "./example";
 import { download, svgMarkup, exportPng, importSvg } from "./format";
+const IconStudio = lazy(() => import("./IconStudio"));
 const tools = [
   { id: "select", icon: MousePointer2, key: "V" },
   { id: "node", icon: MousePointer, key: "A" },
@@ -204,6 +213,7 @@ export default function App() {
     [settings, setSettings] = useState(false),
     [assets, setAssets] = useState(false),
     [about, setAbout] = useState(false);
+  const [iconsOpen, setIconsOpen] = useState(false);
   const [componentsOpen, setComponentsOpen] = useState(false);
   const [rasterPaint, setRasterPaint] = useState<{ layer?: Shape } | null>(
     null,
@@ -271,6 +281,7 @@ export default function App() {
     hub ||
     settings ||
     assets ||
+    iconsOpen ||
     about ||
     aiOpen ||
     mcpOpen ||
@@ -1263,6 +1274,7 @@ export default function App() {
         },
       ],
       ["Object Inspector", () => setStudio("inspector")],
+      ["Icon Studio", () => setIconsOpen(true)],
       ["Assets & styles", () => setAssets(true)],
     ],
     View: [
@@ -1700,6 +1712,9 @@ export default function App() {
               </IconButton>
             </div>
           ))}
+          <IconButton title="Icon Studio" onClick={() => setIconsOpen(true)}>
+            <LibraryBig size={19} />
+          </IconButton>
           <div className="spacer" />
           <IconButton
             title="Show or hide layers"
@@ -2063,6 +2078,37 @@ export default function App() {
           change={changePrefs}
           close={() => setSettings(false)}
         />
+      )}
+      {iconsOpen && (
+        <Suspense
+          fallback={
+            <DialogShell
+              title="Icon Studio"
+              icon={<LibraryBig size={18} />}
+              close={() => setIconsOpen(false)}
+            >
+              <p role="status" className="icon-loading">
+                Loading offline icon catalog…
+              </p>
+            </DialogShell>
+          }
+        >
+          <IconStudio
+            width={b.width}
+            height={b.height}
+            count={b.objects.length}
+            close={() => setIconsOpen(false)}
+            insert={(layers) => {
+              setPlaying(false);
+              setPreview(false);
+              setAutoKey(false);
+              objects([...b.objects, ...layers]);
+              select(layers.map((l) => l.id));
+              activateTool("select");
+              flash("Editable icon geometry inserted");
+            }}
+          />
+        </Suspense>
       )}
       {assets && (
         <AssetStudio

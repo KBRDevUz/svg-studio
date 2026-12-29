@@ -56,6 +56,10 @@
       "wix": {
         "bannerPath": "installer/art/wix-banner.bmp",
         "dialogImagePath": "installer/art/wix-dialog.bmp"
+      },
+      "webviewInstallMode": {
+        "type": "offlineInstaller",
+        "silent": true
       }
     },
     "resources": ["installer/TAURI-LICENSE-MIT.txt"]

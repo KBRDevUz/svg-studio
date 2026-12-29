@@ -88,6 +88,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $bundles = @(Get-ChildItem 'target/release/bundle/nsis/*-setup.exe')
           if ($bundles.Count -ne 1) { throw "Expected exactly one NSIS setup executable" }
+          $msi = @(Get-ChildItem 'target/release/bundle/msi/*.msi')
+          if ($msi.Count -ne 1) { throw "Expected exactly one MSI installer" }
+          foreach ($bundle in @($bundles[0], $msi[0])) {
+            Write-Host "$($bundle.Name): $($bundle.Length) bytes"
+            if ($bundle.Length -lt 100000000) { throw "Offline installer is smaller than 100 MB; verify bundled WebView2" }
+          }
           $process = Start-Process -FilePath $bundles[0].FullName -ArgumentList '/S', '/NS' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Installation failed: $($process.ExitCode)" }
           $install = Join-Path $env:LOCALAPPDATA 'SVG Studio'

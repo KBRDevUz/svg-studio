@@ -12,7 +12,11 @@
     "icons": "tauri icon frontend/public/logo-512.png -o apps/desktop/src-tauri/icons && node scripts/installer-art.mjs",
     "test:e2e": "playwright test",
     "format": "prettier --write frontend tests *.ts *.json",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "predev": "node scripts/generate-icon-catalog.mjs",
+    "prebuild": "node scripts/generate-icon-catalog.mjs",
+    "precheck": "node scripts/generate-icon-catalog.mjs",
+    "pretest": "node scripts/generate-icon-catalog.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

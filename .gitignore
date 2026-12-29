@@ -11,3 +11,7 @@ playwright-report/
 
 # Generated branded installer assets
 /apps/desktop/src-tauri/installer/art/
+
+# Generated from the lockfile-pinned Lucide package
+/frontend/src/generated/
+/frontend/public/icon-license.txt

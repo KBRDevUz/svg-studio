@@ -69,6 +69,16 @@ try {
   await page
     .getByRole("button", { name: "Rectangle (R)", exact: true })
     .waitFor();
+  await page.getByRole("button", { name: "Icon Studio", exact: true }).click();
+  const icons = page.getByRole("dialog", { name: "Icon Studio" });
+  await icons.getByLabel("Search icons").fill("arrow-left");
+  await icons
+    .getByRole("button", { name: "Select arrow-left", exact: true })
+    .waitFor();
+  assert(
+    cache.some((url) => /\/icon-license\.txt$/.test(url)),
+    "Icon license missing from offline application",
+  );
   assert.deepEqual(errors, []);
   console.log(
     "Production web build, subdirectory deployment, versioned precache and offline reload passed.",

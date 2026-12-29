@@ -29,6 +29,10 @@ SVG Studio KBRDevUz tomonidan yuritiladigan Rust, React, TypeScript va Tauri 2 a
 - AI Studio: 15 provayder konfiguratsiyasi, model ro‘yxati, streaming, 34 prompt, o‘zgarishlarni tasdiqlash yoki rad etish.
 - MCP HTTP client va Rust stdio snapshot server; xavfsiz izolyatsiyalangan WASM plugin muhiti.
 
+## Icon Studio — oflayn ikona kutubxonasi
+
+**Studio → Icon Studio** menyusidan 1 544 ta Lucide vektor ikonani oching. Nom yoki toifa bo‘yicha qidiring, sevimlilarga saqlang, rang, o‘lcham, chiziq qalinligi, uchlari, burchaklari va oraliqni sozlang. Bir vaqtda 100 tagacha ikonani artboardga alohida tahrirlanadigan Bézier guruhlari sifatida qo‘shing. SVG va ZIP + sprite eksportida litsenziya izohlari ham saqlanadi. [Qo‘llanma](docs/icon-studio.md).
+
 ## Ishga tushirish
 
 Node.js 22+ va npm:
@@ -69,7 +73,7 @@ RGB matrix ICC/ICM profillari va rang gamutini tekshiruvchi artboard soft-proof,
 
 ## Windows va sifat nazorati
 
-Windows NSIS setup.exe va o‘rnatuvchi yaratadigan uninstall.exe brendlangan custom sahifalardan foydalanadi. MSI uchun grafiklar brendlangan; OS xavfsizlik va Windows Installer tizim oynalari native qoladi. Ma’lumotlarni o‘chirish faqat alohida tasdiq bilan. Linux va macOS paketlari CI orqali yig‘iladi.
+Windows NSIS setup.exe va o‘rnatuvchi yaratadigan uninstall.exe brendlangan custom sahifalardan foydalanadi. MSI uchun grafiklar brendlangan; OS xavfsizlik va Windows Installer tizim oynalari native qoladi. Ma’lumotlarni o‘chirish faqat alohida tasdiq bilan. Linux va macOS paketlari CI orqali yig‘iladi. Yangi ishlab chiqish buildlarida Windows setup.exe va MSI ichiga WebView2 oflayn o‘rnatuvchisi qo‘shiladi; CI har bir paketning hajmini kamida 100 MB bo‘lishini tekshiradi. Bu v0.1.0 reliziga taalluqli emas.
 
 ```sh
 npm run check
