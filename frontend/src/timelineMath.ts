@@ -1,0 +1,89 @@
+import type { Keyframe, Track, AnimatedProperty } from "./model";
+import { ease } from "./easing";
+
+/** Frame zero and the exact endpoint are always legal, including fractional FPS. */
+export function snapTime(time: number, fps: number, duration: number) {
+  if (!Number.isFinite(time) || time <= 0) return 0;
+  if (time >= duration) return duration;
+  return Math.min(duration, Math.round(time * fps) / fps);
+}
+export function frameCount(duration: number, fps: number) {
+  return Math.max(1, Math.ceil(duration * fps - 1e-9));
+}
+export function stepTime(
+  time: number,
+  delta: number,
+  fps: number,
+  duration: number,
+) {
+  const index =
+    delta < 0 ? Math.ceil(time * fps - 1e-8) : Math.floor(time * fps + 1e-8);
+  return Math.max(0, Math.min(duration, (index + delta) / fps));
+}
+export function normalizeKeys(keys: readonly Keyframe[]): Keyframe[] {
+  const unique = new Map<number, Keyframe>();
+  for (const key of keys)
+    if (Number.isFinite(key.time) && Number.isFinite(key.value))
+      unique.set(key.time, key);
+  return [...unique.values()].sort((a, b) => a.time - b.time);
+}
+export function sampleKeys(
+  keys: readonly Keyframe[],
+  time: number,
+): number | undefined {
+  if (!keys.length) return undefined;
+  if (!Number.isFinite(time) || time <= keys[0].time) return keys[0].value;
+  if (time >= keys[keys.length - 1].time) return keys[keys.length - 1].value;
+  let lo = 0,
+    hi = keys.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (keys[mid].time <= time) lo = mid;
+    else hi = mid;
+  }
+  const a = keys[lo],
+    b = keys[hi];
+  return (
+    a.value +
+    (b.value - a.value) *
+      ease((time - a.time) / (b.time - a.time), a.easing, a.bezier)
+  );
+}
+const cache = new WeakMap<
+  Track[],
+  Map<string, Map<AnimatedProperty, Keyframe[]>>
+>();
+/** Documents update tracks immutably; compile them once, not once per shape per frame. */
+export function animationIndex(tracks: Track[]) {
+  let index = cache.get(tracks);
+  if (!index) {
+    index = new Map();
+    const merged = new Map<string, Map<AnimatedProperty, Keyframe[]>>();
+    for (const track of tracks) {
+      const properties =
+        merged.get(track.objectId) ?? new Map<AnimatedProperty, Keyframe[]>();
+      merged.set(track.objectId, properties);
+      const keys = properties.get(track.property) ?? [];
+      for (const k of track.keys) keys.push(k);
+      properties.set(track.property, keys);
+    }
+    for (const [id, props] of merged) {
+      const result = new Map<AnimatedProperty, Keyframe[]>();
+      for (const [property, keys] of props)
+        result.set(property, normalizeKeys(keys));
+      index.set(id, result);
+    }
+    cache.set(tracks, index);
+  }
+  return index;
+}
+export function clampAnimatedValue(property: AnimatedProperty, value: number) {
+  if (!Number.isFinite(value)) return undefined;
+  if (property === "opacity") return Math.min(1, Math.max(0, value));
+  const min = ["w", "h", "fontSize"].includes(property)
+    ? 1
+    : ["radius", "strokeWidth"].includes(property)
+      ? 0
+      : -1e7;
+  return Math.min(1e7, Math.max(min, value));
+}

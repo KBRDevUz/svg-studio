@@ -75,6 +75,8 @@ import {
   resize,
   setKey,
   updateKey,
+  interpolated,
+  animatedProperties,
   Track,
   clamp,
 } from "./model";
@@ -224,6 +226,7 @@ export default function App() {
     [playing, setPlaying] = useState(false),
     [loop, setLoop] = useState(true),
     [preview, setPreview] = useState(false),
+    [autoKey, setAutoKey] = useState(false),
     [light, setLight] = useState(prefs.theme === "light"),
     [menu, setMenu] = useState(""),
     [notice, setNotice] = useState(""),
@@ -247,7 +250,12 @@ export default function App() {
     });
   const file = useRef<HTMLInputElement>(null),
     noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
-    primary = b.objects.find((s) => s.id === selected[0]);
+    primary = b.objects.find((s) => s.id === selected[0]),
+    inspected =
+      primary && preview && autoKey
+        ? interpolated(primary, doc.tracks, time)
+        : primary;
+  const exportAbort = useRef<AbortController | null>(null);
   const latestDoc = useRef(doc);
   const recoveryFailedRevision = useRef<Document | null>(null);
   latestDoc.current = doc;
@@ -283,6 +291,7 @@ export default function App() {
   }
   function activateTool(t: Tool) {
     setTool(t);
+    setPlaying(false);
     setPreview(false);
     if (t === "brush") {
       setStudio("brush");
@@ -302,8 +311,35 @@ export default function App() {
     setSaved(false);
   };
   const objects = (next: Shape[]) => apply(replaceObjects(doc, next));
-  const patch = (s: Shape) =>
+  const patch = (s: Shape) => {
+    if (playing) {
+      flash("Pause playback before editing");
+      return;
+    }
+    if (preview && autoKey && inspected && primary && s.id === primary.id) {
+      let next = doc;
+      for (const property of animatedProperties) {
+        if (s[property] !== inspected[property]) {
+          // Auto-key creates a starting key so a first edit at a later frame
+          // does not retroactively change all the earlier frames.
+          if (
+            time > 0 &&
+            !next.tracks.some(
+              (t) =>
+                t.objectId === s.id && t.property === property && t.keys.length,
+            )
+          ) {
+            next = setKey(next, primary, property, 0);
+          }
+          next = setKey(next, s, property, time);
+        }
+      }
+      if (next !== doc) apply(next);
+      else flash("Exit animation preview to edit non-animated properties");
+      return;
+    }
     objects(b.objects.map((o) => (o.id === s.id ? s : o)));
+  };
   const patchBoard = (p: Partial<typeof b>) =>
     apply({
       ...doc,
@@ -324,12 +360,13 @@ export default function App() {
     if (doc !== d && doc.boards.some((b) => b.objects.length))
       void archiveProject(doc).catch(() => {});
     setHistory(history(d));
+    setAutoKey(false);
     select([]);
     setTime(0);
     setPlaying(false);
     setPreview(false);
     setFitSignal((i) => i + 1);
-    setSaved(true);
+    setSaved(false);
   }
   useEffect(() => {
     if (recoveryReady) return;
@@ -362,7 +399,24 @@ export default function App() {
   useEffect(() => {
     if (!recoveryReady || doc === recoveryFailedRevision.current) return;
     let live = true;
+    setSaved(false);
+    // Flush the current small document synchronously before reload/navigation.
+    // Large snapshots still use the existing IndexedDB recovery path.
+    const flush = () => {
+      if (latestDoc.current !== doc) return;
+      try {
+        localStorage.setItem(STORAGE, JSON.stringify(doc));
+      } catch {
+        /* IndexedDB fallback is asynchronous. */
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onVisibility);
     const timer = setTimeout(async () => {
+      if (latestDoc.current !== doc) return;
       const raw = JSON.stringify(doc);
       try {
         localStorage.setItem(STORAGE, raw);
@@ -382,6 +436,8 @@ export default function App() {
     return () => {
       live = false;
       clearTimeout(timer);
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [doc, recoveryReady]);
   useEffect(() => {
@@ -500,7 +556,13 @@ export default function App() {
     }
   }
   async function exportAnimated() {
-    const out = animatedSvg(doc);
+    let out: ReturnType<typeof animatedSvg>;
+    try {
+      out = animatedSvg(doc, { loop });
+    } catch (e) {
+      flash(String(e));
+      return;
+    }
     if (
       out.warnings.length &&
       !(await studioConfirm(out.warnings.join("\n") + "\nContinue?"))
@@ -515,14 +577,19 @@ export default function App() {
   async function frames() {
     if (exporting) return;
     setExporting(true);
+    const controller = new AbortController();
+    exportAbort.current = controller;
     try {
-      await exportPngSequence(doc, (n, total) =>
-        flash("Rendering " + n + "/" + total),
+      await exportPngSequence(
+        doc,
+        (n, total) => flash("Rendering " + n + "/" + total),
+        controller.signal,
       );
       flash("PNG sequence exported");
     } catch (e) {
       flash(String(e));
     } finally {
+      exportAbort.current = null;
       setExporting(false);
     }
   }
@@ -746,21 +813,41 @@ export default function App() {
 
   function addKey(p: Track["property"]) {
     if (primary && !primary.locked) {
-      apply(setKey(doc, primary, p, Math.round(time * doc.fps) / doc.fps));
+      if (playing) {
+        flash("Pause playback before adding keyframes");
+        return;
+      }
+      apply(setKey(doc, inspected ?? primary, p, time));
       flash("Added " + p + " keyframe");
       setTimeline(true);
     }
   }
-  function changeDuration(duration: number) {
+  async function changeDuration(duration: number) {
+    const lost =
+      doc.tracks.reduce(
+        (sum, t) => sum + t.keys.filter((k) => k.time > duration).length,
+        0,
+      ) + (doc.markers?.filter((m) => m.time > duration).length ?? 0);
+    if (
+      lost &&
+      !(await studioConfirm(
+        `Shortening the animation removes ${lost} keyframes or markers. Continue? You can undo this change.`,
+      ))
+    )
+      return;
+    if (latestDoc.current !== doc) {
+      flash("Document changed. Set duration again.");
+      return;
+    }
+    setPlaying(false);
     setTime((t) => Math.min(t, duration));
     apply({
       ...doc,
       duration,
       markers: doc.markers?.filter((m) => m.time <= duration),
-      tracks: doc.tracks.map((t) => ({
-        ...t,
-        keys: t.keys.filter((k) => k.time <= duration),
-      })),
+      tracks: doc.tracks
+        .map((t) => ({ ...t, keys: t.keys.filter((k) => k.time <= duration) }))
+        .filter((t) => t.keys.length),
     });
   }
   useEffect(() => {
@@ -1631,7 +1718,7 @@ export default function App() {
             time={time}
             setTime={(v) => {
               setTime(v);
-              setPreview(v !== 0);
+              setPreview(true);
             }}
             playing={playing}
             setPlaying={(v) => {
@@ -1642,19 +1729,32 @@ export default function App() {
             setOpen={setTimeline}
             loop={loop}
             setLoop={setLoop}
+            autoKey={autoKey}
+            setAutoKey={(v) => {
+              setAutoKey(v);
+              if (v) {
+                setPlaying(false);
+                setPreview(true);
+              }
+            }}
             select={select}
             removeKey={(t, k) =>
               apply({
                 ...doc,
-                tracks: doc.tracks.map((x) =>
-                  x === t
-                    ? { ...x, keys: x.keys.filter((v) => v.time !== k) }
-                    : x,
-                ),
+                tracks: doc.tracks
+                  .map((x) =>
+                    x === t
+                      ? { ...x, keys: x.keys.filter((v) => v.time !== k) }
+                      : x,
+                  )
+                  .filter((t) => t.keys.length),
               })
             }
             setDuration={changeDuration}
-            setFps={(fps) => apply({ ...doc, fps })}
+            setFps={(fps) => {
+              setPlaying(false);
+              apply({ ...doc, fps });
+            }}
             editKey={(t, old, key) =>
               apply(updateKey(doc, t.objectId, t.property, old, key))
             }
@@ -1707,19 +1807,24 @@ export default function App() {
             />
           ) : (
             <Inspector
-              s={primary}
+              s={inspected}
               board={b}
               count={selected.length}
               patch={patch}
               patchBoard={patchBoard}
               keyframe={addKey}
+              animationEditing={preview && autoKey}
             />
           ))}
       </div>
       <footer className="statusbar">
         <span>
           <span className="status-dot" />{" "}
-          {preview ? "Animation preview — toggle eye to edit" : "Ready"}
+          {preview
+            ? autoKey
+              ? "Auto-key • Inspector records animated values"
+              : "Animation preview — toggle eye to edit"
+            : "Ready"}
         </span>
         <span>
           {selected.length
@@ -1733,6 +1838,14 @@ export default function App() {
         <span>
           {rendererStatus} · {doc.fps} fps
         </span>
+        {exporting && exportAbort.current && (
+          <button
+            className="sub-button"
+            onClick={() => exportAbort.current?.abort()}
+          >
+            Cancel export
+          </button>
+        )}
         <span>0.1.0 · Development</span>
       </footer>
       <input

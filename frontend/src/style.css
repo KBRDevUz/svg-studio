@@ -2324,3 +2324,97 @@ button svg {
   background: repeating-conic-gradient(#999 0% 25%, #bbb 0% 50%) 50% / 12px 12px;
   border-radius: 4px;
 }
+
+/* One scroll surface keeps labels, tracks and playhead aligned at every zoom. */
+.timeline {
+  height: 235px;
+}
+.timeline-toolbar {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  white-space: nowrap;
+}
+.timeline-toolbar > * {
+  flex-shrink: 0;
+}
+.timeline-toolbar .spacer {
+  flex-shrink: 1;
+  min-width: 0;
+}
+.timeline-toolbar input {
+  width: 72px;
+}
+.timeline-toolbar .time-readout {
+  min-width: 105px;
+}
+.timeline-grid {
+  display: flex;
+  flex: none;
+  min-width: 350px;
+  min-height: 100%;
+  align-items: stretch;
+}
+.timeline-content {
+  min-height: 0;
+  display: block;
+}
+.timeline-grid .track-labels {
+  position: sticky;
+  left: 0;
+  z-index: 6;
+  background: var(--panel);
+  width: 175px;
+}
+.timeline-grid .track-body {
+  overflow: visible;
+  margin: 0 12px;
+}
+.timeline-grid .ruler,
+.timeline-grid .keyframe {
+  touch-action: none;
+}
+.timeline-grid .keyframe {
+  cursor: grab;
+  z-index: 2;
+}
+.timeline-grid .keyframe:active {
+  cursor: grabbing;
+}
+.timeline-grid .keyframe:focus-visible,
+.timeline-grid .ruler:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.timeline-grid .key-segment {
+  position: absolute;
+  pointer-events: none;
+  top: 12px;
+  height: 3px;
+  background: var(--accent);
+  opacity: 0.38;
+  border-radius: 2px;
+}
+.timeline-grid .work-range {
+  position: absolute;
+  pointer-events: none;
+  bottom: 0;
+  height: 3px;
+  background: var(--accent);
+}
+.timeline-grid .ruler span {
+  pointer-events: none;
+}
+.timeline-grid .ruler span:last-child {
+  transform: translateX(-100%);
+}
+.timeline:not(.collapsed) .timeline-toolbar {
+  height: auto;
+  min-height: 39px;
+  flex-wrap: wrap;
+  gap: 3px 7px;
+  padding-block: 4px;
+  overflow: visible;
+}
+.timeline:not(.collapsed) .timeline-toolbar .spacer {
+  flex: 1 1 16px;
+}

@@ -1,4 +1,4 @@
-import { FontLibrary } from "./FontLibrary";
+import { FontLibrary } from "./FontLibraryPanel";
 import { StudioSelect, StudioColor } from "./StudioControls";
 import { useState } from "react";
 import { gradientGeometry } from "./renderStyle";
@@ -131,6 +131,7 @@ export function Inspector({
   patch,
   patchBoard,
   keyframe,
+  animationEditing = false,
 }: {
   s: Shape | undefined;
   board: Board;
@@ -138,6 +139,7 @@ export function Inspector({
   patch: (s: Shape) => void;
   patchBoard: (b: Partial<Board>) => void;
   keyframe: (p: Track["property"]) => void;
+  animationEditing?: boolean;
 }) {
   if (!s)
     return (
@@ -294,14 +296,14 @@ export function Inspector({
               label="W"
               value={s.w}
               min={1}
-              disabled={!!s.d}
+              disabled={!!s.d && !animationEditing}
               onChange={(w) => patch(resize(s, w, s.h))}
             />
             <Field
               label="H"
               value={s.h}
               min={1}
-              disabled={!!s.d}
+              disabled={!!s.d && !animationEditing}
               onChange={(h) => patch(resize(s, s.w, h))}
             />
             <Field
@@ -838,7 +840,6 @@ export function Inspector({
           {animatedProperties
             .filter(
               (p) =>
-                !(s.d && ["w", "h"].includes(p)) &&
                 (p !== "radius" || s.kind === "rect") &&
                 (p !== "fontSize" || s.kind === "text"),
             )

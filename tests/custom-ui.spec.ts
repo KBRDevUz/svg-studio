@@ -89,6 +89,7 @@ test("imported fonts validate, persist and embed only with explicit opt-in", asy
   expect(await saveSvg()).not.toContain("@font-face");
   await page.getByLabel("Embed in SVG exports if license permits").check();
   await expect.poll(async () => await saveSvg()).toContain("@font-face");
+  await expect(page.getByText("Recovery saved", { exact: true })).toBeVisible();
   await page.reload();
   await page.locator(".layer-name").filter({ hasText: "demo" }).click();
   await expect(page.getByLabel("Font family", { exact: true })).toHaveValue(

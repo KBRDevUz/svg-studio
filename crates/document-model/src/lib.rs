@@ -1067,14 +1067,28 @@ pub fn ease_value(t: f64, easing: &str, custom: Option<[f64; 4]>) -> f64 {
 pub fn interpolate(keys: &[Keyframe], time: f64) -> Option<f64> {
     let mut sorted = keys.to_vec();
     sorted.sort_by(|a, b| a.time.total_cmp(&b.time));
-    let a = sorted
-        .iter()
-        .rfind(|k| k.time <= time)
-        .or_else(|| sorted.first())?;
-    let b = sorted
-        .iter()
-        .find(|k| k.time >= time)
-        .or_else(|| sorted.last())?;
+    // Stable sorting and last-key-wins semantics match the frontend's compiled index.
+    let mut unique: Vec<Keyframe> = Vec::with_capacity(sorted.len());
+    for key in sorted {
+        if let Some(last) = unique.last_mut() {
+            if last.time == key.time {
+                *last = key;
+                continue;
+            }
+        }
+        unique.push(key);
+    }
+    let first = unique.first()?;
+    let last = unique.last()?;
+    if !time.is_finite() || time <= first.time {
+        return Some(first.value);
+    }
+    if time >= last.time {
+        return Some(last.value);
+    }
+    let upper = unique.partition_point(|k| k.time <= time);
+    let a = &unique[upper - 1];
+    let b = &unique[upper];
     if a.time == b.time {
         Some(a.value)
     } else {
@@ -1111,6 +1125,17 @@ mod tests {
         ];
         assert_eq!(interpolate(&keys, 1.0), Some(20.0));
         assert_eq!(interpolate(&keys, 3.0), Some(40.0));
+    }
+    #[test]
+    fn duplicate_timestamps_and_hold_match_frontend() {
+        let keys = [
+            Keyframe { time: 1.0, value: 30.0, easing: None, bezier: None },
+            Keyframe { time: 0.0, value: 10.0, easing: Some("hold".into()), bezier: None },
+            Keyframe { time: 1.0, value: 40.0, easing: None, bezier: None },
+        ];
+        assert_eq!(interpolate(&keys, 0.999), Some(10.0));
+        assert_eq!(interpolate(&keys, 1.0), Some(40.0));
+        assert_eq!(interpolate(&keys, -1.0), Some(10.0));
     }
     #[test]
     fn reject_untrusted_color() {
@@ -1172,3 +1197,4 @@ mod tests {
         assert!(Document::from_json(&invalid.to_string()).is_err());
     }
 }
+
