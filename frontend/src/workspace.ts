@@ -10,7 +10,7 @@ import {
 } from "./model";
 export type Preferences = {
   theme: "dark" | "light";
-  renderer: "svg" | "canvas";
+  renderer: "svg" | "canvas" | "gpu";
   grid: boolean;
   snap: boolean;
   leftWidth: number;
@@ -32,7 +32,12 @@ export function preferences(): Preferences {
     const p = JSON.parse(localStorage.getItem(preferencesKey) ?? "{}");
     return {
       theme: p.theme === "light" ? "light" : "dark",
-      renderer: p.renderer === "canvas" ? "canvas" : "svg",
+      renderer:
+        p.renderer === "gpu"
+          ? "gpu"
+          : p.renderer === "canvas"
+            ? "canvas"
+            : "svg",
       grid: p.grid === true,
       snap: p.snap === true,
       leftWidth: Number.isFinite(p.leftWidth)
@@ -62,9 +67,14 @@ type ProjectRecord = {
 const dbName = "svg-studio.workspace.v1";
 function database(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(dbName, 1);
-    req.onupgradeneeded = () =>
-      req.result.createObjectStore("projects", { keyPath: "id" });
+    const req = indexedDB.open(dbName, 2);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains("projects"))
+        req.result.createObjectStore("projects", { keyPath: "id" });
+      if (!req.result.objectStoreNames.contains("recovery"))
+        req.result.createObjectStore("recovery");
+    };
+    req.onblocked = () => reject(Error("Workspace database upgrade blocked"));
     req.onerror = () => reject(req.error);
     req.onsuccess = () => resolve(req.result);
   });
@@ -72,12 +82,13 @@ function database(): Promise<IDBDatabase> {
 async function transaction<T>(
   mode: IDBTransactionMode,
   fn: (store: IDBObjectStore) => IDBRequest<T>,
+  storeName = "projects",
 ): Promise<T> {
   const db = await database();
   try {
     return await new Promise((resolve, reject) => {
-      const tx = db.transaction("projects", mode),
-        req = fn(tx.objectStore("projects"));
+      const tx = db.transaction(storeName, mode),
+        req = fn(tx.objectStore(storeName));
       let result: T;
       req.onsuccess = () => (result = req.result);
       tx.oncomplete = () => resolve(result);
@@ -87,6 +98,18 @@ async function transaction<T>(
   } finally {
     db.close();
   }
+}
+export async function saveRecovery(raw: string) {
+  parseDocument(raw);
+  await transaction("readwrite", (s) => s.put(raw, "current"), "recovery");
+}
+export async function loadRecovery(): Promise<Document | null> {
+  const raw = await transaction(
+    "readonly",
+    (s) => s.get("current"),
+    "recovery",
+  );
+  return typeof raw === "string" ? parseDocument(raw) : null;
 }
 export async function recentProjects(): Promise<ProjectRecord[]> {
   const records = await transaction("readonly", (s) => s.getAll());

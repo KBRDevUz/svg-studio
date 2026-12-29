@@ -7,10 +7,13 @@ import {
   defaultTypography,
   parseDocument,
   uid,
+  shape,
+  solid,
   clamp,
 } from "./model";
 import { toEditablePath } from "./pathEditing";
 import { parseSvgPath, Subpath } from "./svgPath";
+import { styledSpans } from "./richText";
 import { gradientGeometry } from "./renderStyle";
 import { bounds } from "./geometry";
 import type { CompatibilityReport } from "./sketch";
@@ -271,6 +274,10 @@ export function exportSketch(doc: Document): SketchExport {
   parseDocument(JSON.stringify(doc));
   const files: Record<string, Uint8Array> = {},
     images: J[] = [],
+    sharedLayers: J[] = [],
+    sharedText: J[] = [],
+    sharedSignatures = new Map<string, string>(),
+    imageRefs = new Map<string, J>(),
     report: CompatibilityReport = {
       format: "Sketch",
       sourceVersion: "SVG Studio → Sketch format 146",
@@ -324,6 +331,48 @@ export function exportSketch(doc: Document): SketchExport {
   }
   function encodeShape(s: Shape, ox: number, oy: number): J | null {
     if (++generated > 10000) throw Error("Sketch export layer budget exceeded");
+    if (s.clipRegions !== undefined) {
+      if (!s.clipRegions.length) {
+        note("partial", s.name, "Empty outline clip exported as hidden layer.");
+        return encodeShape(
+          { ...s, hidden: true, clipRegions: undefined },
+          ox,
+          oy,
+        );
+      }
+      const clip: Shape = {
+        ...shape("path", s.x, s.y, s.w, s.h),
+        name: s.name + " · Outline mask",
+        closed: true,
+        regions: s.clipRegions.map((p) =>
+          p.map((r) => r.map(([x, y]) => [x * s.w, y * s.h])),
+        ),
+        rotation: s.rotation,
+        appearance: { flipX: s.appearance?.flipX, flipY: s.appearance?.flipY },
+        fill: solid("none"),
+        stroke: "none",
+      };
+      const b = bounds(s),
+        x = b.left,
+        y = b.top,
+        w = Math.max(1, b.right - x),
+        h = Math.max(1, b.bottom - y);
+      const mask = encodeShape(clip, x, y),
+        art = encodeShape({ ...s, clipRegions: undefined }, x, y);
+      if (!mask || !art) return art;
+      Object.assign(mask, { hasClippingMask: true, clippingMaskMode: 0 });
+      report.imported--;
+      note(
+        "info",
+        s.name,
+        "Outline clipping exported as editable Sketch mask group.",
+      );
+      return {
+        ...base("group", s.name + " · Clipped", x - ox, y - oy, w, h),
+        ...groupBase(),
+        layers: [mask, art],
+      };
+    }
     const common = {
       ...base(
         "shapePath",
@@ -377,6 +426,7 @@ export function exportSketch(doc: Document): SketchExport {
           s.appearance?.fillOpacity ?? 1,
         ),
         kerning: t.letterSpacing,
+
         paragraphStyle: {
           _class: "paragraphStyle",
           alignment: t.align === "center" ? 2 : t.align === "right" ? 1 : 0,
@@ -390,6 +440,16 @@ export function exportSketch(doc: Document): SketchExport {
           s.name,
           "Text gradient may be approximated by first color in Sketch text attributes.",
         );
+      if (
+        s.textRuns?.some(
+          (r) => r.underline !== t.underline || r.strike !== t.strike,
+        )
+      )
+        note(
+          "partial",
+          s.name,
+          "Per-range decorations are not supported by the pinned Sketch schema; layer text decoration retained.",
+        );
       layer = {
         ...common,
         _class: "text",
@@ -402,14 +462,46 @@ export function exportSketch(doc: Document): SketchExport {
         attributedString: {
           _class: "attributedString",
           string: s.text,
-          attributes: [
-            {
-              _class: "stringAttribute",
-              location: 0,
-              length: s.text.length,
-              attributes: attrs,
-            },
-          ],
+          attributes: s.textRuns?.length
+            ? styledSpans(s).map((r) => {
+                const family =
+                  r.family === "sans-serif"
+                    ? "Helvetica"
+                    : r.family === "serif"
+                      ? "TimesNewRomanPSMT"
+                      : r.family === "monospace"
+                        ? "Menlo"
+                        : r.family;
+                const post =
+                  family === "Helvetica" && (r.weight >= 600 || r.italic)
+                    ? family +
+                      "-" +
+                      (r.weight >= 600 ? "Bold" : "") +
+                      (r.italic ? "Oblique" : "")
+                    : family;
+                return {
+                  _class: "stringAttribute",
+                  location: r.start,
+                  length: r.end - r.start,
+                  attributes: {
+                    ...attrs,
+                    MSAttributedStringFontAttribute: {
+                      _class: "fontDescriptor",
+                      attributes: { name: post, size: r.fontSize },
+                    },
+                    MSAttributedStringColorAttribute: color(r.color, r.opacity),
+                    kerning: r.letterSpacing,
+                  },
+                };
+              })
+            : [
+                {
+                  _class: "stringAttribute",
+                  location: 0,
+                  length: s.text.length,
+                  attributes: attrs,
+                },
+              ],
         },
         style: {
           ...common.style,
@@ -438,17 +530,22 @@ export function exportSketch(doc: Document): SketchExport {
           s.name,
           "Original bitmap preserved; Sketch decode support may vary, animated GIF is not preserved as animation.",
         );
-      const data = Uint8Array.from(atob(m[2]), (v) => v.charCodeAt(0));
-      assetBytes += data.length;
-      if (assetBytes > 20_000_000) throw Error("Sketch image budget exceeded");
-      const key = "images/" + uuid() + "." + (m[1] === "jpeg" ? "jpg" : m[1]);
-      files[key] = data;
-      const image = {
-        _class: "MSJSONFileReference",
-        _ref_class: "MSImageData",
-        _ref: key,
-      };
-      images.push(image);
+      let image = imageRefs.get(s.imageData!);
+      if (!image) {
+        const data = Uint8Array.from(atob(m[2]), (v) => v.charCodeAt(0));
+        assetBytes += data.length;
+        if (assetBytes > 20_000_000)
+          throw Error("Sketch image budget exceeded");
+        const key = "images/" + uuid() + "." + (m[1] === "jpeg" ? "jpg" : m[1]);
+        files[key] = data;
+        image = {
+          _class: "MSJSONFileReference",
+          _ref_class: "MSImageData",
+          _ref: key,
+        };
+        images.push(image);
+        imageRefs.set(s.imageData!, image);
+      }
       layer = {
         ...common,
         _class: "bitmap",
@@ -541,6 +638,24 @@ export function exportSketch(doc: Document): SketchExport {
       else if (s.kind === "ellipse")
         layer = { ...layer, _class: "oval", edited: false };
     }
+    if (s.sketchStyle && layer.style) {
+      const type = s.kind === "text" ? "text" : "layer",
+        signature = JSON.stringify({ ...layer.style, do_objectID: undefined }),
+        key = type + "|" + s.sketchStyle.id + "|" + signature;
+      let id = sharedSignatures.get(key);
+      if (!id) {
+        id = uuid();
+        sharedSignatures.set(key, id);
+        const table = type === "text" ? sharedText : sharedLayers;
+        table.push({
+          _class: "sharedStyle",
+          do_objectID: id,
+          name: s.sketchStyle.name,
+          value: { ...layer.style, do_objectID: uuid() },
+        });
+      }
+      layer.sharedStyleID = id;
+    }
     report.imported++;
     return layer;
   }
@@ -607,7 +722,14 @@ export function exportSketch(doc: Document): SketchExport {
     let x = 0;
     for (const b of p.boards) {
       const l = {
-        ...base("artboard", b.name, x, 0, b.width, b.height),
+        ...base(
+          "artboard",
+          b.name,
+          b.pageX ?? x,
+          b.pageY ?? 0,
+          b.width,
+          b.height,
+        ),
         ...container(),
         backgroundColor: color(
           b.background ?? "#ffffff",
@@ -673,8 +795,11 @@ export function exportSketch(doc: Document): SketchExport {
     foreignLayerStyles: [],
     foreignSymbols: [],
     foreignTextStyles: [],
-    layerStyles: { _class: "sharedStyleContainer", objects: [] },
-    layerTextStyles: { _class: "sharedTextStyleContainer", objects: [] },
+    layerStyles: { _class: "sharedStyleContainer", objects: sharedLayers },
+    layerTextStyles: {
+      _class: "sharedTextStyleContainer",
+      objects: sharedText,
+    },
     pages,
     perDocumentLibraries: [],
   });

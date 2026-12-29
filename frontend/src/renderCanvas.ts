@@ -1,6 +1,8 @@
+import { richLines } from "./richText";
 import { Board, Shape, Point, polygonPoints, pathData } from "./model";
 import { bounds, worldPoint } from "./geometry";
 import { localPoint } from "./curveMath";
+import { clipData } from "./clipping";
 import { gradientGeometry, textLayout } from "./renderStyle";
 export type Box = { left: number; top: number; right: number; bottom: number };
 const intersects = (a: Box, b: Box) =>
@@ -143,6 +145,11 @@ export function hitShape(
     if (s.hidden || s.opacity === 0) continue;
     const q = localPoint(s, p),
       path = geometryPath(s);
+    if (
+      s.clipRegions !== undefined &&
+      !c.isPointInPath(new Path2D(clipData(s)), q.x, q.y, "evenodd")
+    )
+      continue;
     if (s.kind === "text" || s.kind === "image") {
       if (q.x >= 0 && q.y >= 0 && q.x <= s.w && q.y <= s.h) return s;
       continue;
@@ -182,21 +189,28 @@ const colorAlpha = (color: string, alpha = 1) => {
     ")"
   );
 };
-const images = new Map<string, { image: HTMLImageElement; ready: boolean }>();
+const images = new Map<
+  string,
+  { image: HTMLImageElement; ready: boolean; listeners: Set<() => void> }
+>();
 function cachedImage(data: string, onReady?: () => void) {
   let rec = images.get(data);
   if (!rec) {
     if (images.size >= 64) images.delete(images.keys().next().value!);
     const image = new Image();
-    rec = { image, ready: false };
+    rec = { image, ready: false, listeners: new Set() };
     images.set(data, rec);
     const r = rec;
     image.onload = () => {
       r.ready = true;
-      onReady?.();
+      for (const listener of r.listeners) listener();
+      r.listeners.clear();
     };
+    image.onerror = () => r.listeners.clear();
     image.src = data;
   }
+  if (!rec.ready && onReady && rec.listeners.size < 32)
+    rec.listeners.add(onReady);
   return rec.ready ? rec.image : null;
 }
 function fillPath(c: CanvasRenderingContext2D, s: Shape, p: Path2D) {
@@ -242,6 +256,7 @@ export function drawCanvasShape(
   c.rotate((s.rotation * Math.PI) / 180);
   c.scale(a?.flipX ? -1 : 1, a?.flipY ? -1 : 1);
   c.translate(-s.w / 2, -s.h / 2);
+  if (s.clipRegions !== undefined) c.clip(new Path2D(clipData(s)), "evenodd");
   c.globalCompositeOperation = (
     a?.blend && a.blend !== "normal" ? a.blend : "source-over"
   ) as GlobalCompositeOperation;
@@ -264,6 +279,64 @@ export function drawCanvasShape(
     c.globalAlpha = s.opacity;
     if (img) c.drawImage(img, 0, 0, s.w, s.h);
   } else if (s.kind === "text") {
+    if (s.textRuns?.length) {
+      const font = (r: import("./richText").StyledSpan) => {
+        c.font =
+          (r.italic ? "italic " : "") +
+          r.weight +
+          " " +
+          r.fontSize +
+          "px " +
+          r.family;
+        if ("letterSpacing" in c) c.letterSpacing = r.letterSpacing + "px";
+      };
+      c.textAlign = "left";
+      c.textBaseline = "alphabetic";
+      for (const [i, line] of richLines(s).entries()) {
+        const widths = line.map((r) => {
+            font(r);
+            return c.measureText(r.text).width;
+          }),
+          total = widths.reduce((a, b) => a + b, 0);
+        let x =
+          t.align === "center"
+            ? s.w / 2 - total / 2
+            : t.align === "right"
+              ? s.w - total
+              : 0;
+        const y = s.fontSize + i * s.fontSize * t.lineHeight;
+        for (const [j, r] of line.entries()) {
+          font(r);
+          c.globalAlpha = s.opacity * r.opacity;
+          c.fillStyle = r.color === "none" ? "transparent" : r.color;
+          if (r.color !== "none") {
+            c.fillText(r.text, x, y);
+            if (r.underline)
+              c.fillRect(
+                x,
+                y + r.fontSize * 0.1,
+                widths[j],
+                Math.max(1, r.fontSize * 0.06),
+              );
+            if (r.strike)
+              c.fillRect(
+                x,
+                y - r.fontSize * 0.3,
+                widths[j],
+                Math.max(1, r.fontSize * 0.06),
+              );
+          }
+          if (s.stroke !== "none" && s.strokeWidth) {
+            c.globalAlpha = s.opacity * (a?.strokeOpacity ?? 1);
+            c.strokeStyle = s.stroke;
+            c.strokeText(r.text, x, y);
+          }
+          x += widths[j];
+        }
+      }
+      c.restore();
+      return;
+    }
     c.font =
       (t.italic ? "italic " : "") +
       t.weight +

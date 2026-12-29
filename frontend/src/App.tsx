@@ -71,11 +71,15 @@ import {
   clamp,
 } from "./model";
 import { validateProject, flattenGeometry } from "./platform";
+import { clipToRegion, maskRegions } from "./clipping";
+import { exportArtboards } from "./batchExport";
 import { exportSketch } from "./sketchExport";
 import {
   preferences,
   savePreferences,
   archiveProject,
+  loadRecovery,
+  saveRecovery,
   createAsset,
   instantiateAsset,
   type Preferences,
@@ -105,6 +109,7 @@ import {
   joinPaths,
 } from "./pathEditing";
 import { LayerTree } from "./LayerTree";
+import { RasterPaintStudio } from "./RasterPaintStudio";
 import { BrushStudio } from "./BrushStudio";
 import { ColorStudio } from "./ColorStudio";
 import { importSketch, type CompatibilityReport } from "./sketch";
@@ -173,11 +178,22 @@ function IconButton({
 }
 export default function App() {
   const [prefs, setPrefs] = useState(preferences);
+  const [recoveryReady, setRecoveryReady] = useState(() => {
+    try {
+      return localStorage.getItem(STORAGE) !== "@indexeddb";
+    } catch {
+      return false;
+    }
+  });
+  const [rendererStatus, setRendererStatus] = useState("SVG");
   const [palette, setPalette] = useState(false),
     [hub, setHub] = useState(false),
     [settings, setSettings] = useState(false),
     [assets, setAssets] = useState(false),
     [about, setAbout] = useState(false);
+  const [rasterPaint, setRasterPaint] = useState<{ layer?: Shape } | null>(
+    null,
+  );
   const [sketchBytes, setSketchBytes] = useState<{
     bytes: Uint8Array;
     name: string;
@@ -202,7 +218,7 @@ export default function App() {
     [light, setLight] = useState(prefs.theme === "light"),
     [menu, setMenu] = useState(""),
     [notice, setNotice] = useState(""),
-    [saved, setSaved] = useState(true),
+    [saved, setSaved] = useState(recoveryReady),
     [studio, setStudio] = useState<"inspector" | "brush" | "color">(
       "inspector",
     ),
@@ -224,6 +240,7 @@ export default function App() {
     noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     primary = b.objects.find((s) => s.id === selected[0]);
   const latestDoc = useRef(doc);
+  const recoveryFailedRevision = useRef<Document | null>(null);
   latestDoc.current = doc;
   const previousTool = useRef<Tool | null>(null),
     clipboard = useRef<Shape[]>([]);
@@ -236,7 +253,8 @@ export default function App() {
     aiOpen ||
     mcpOpen ||
     pluginsOpen ||
-    !!sketchReport;
+    !!sketchReport ||
+    !!rasterPaint;
   useEffect(() => {
     savePreferences({
       ...prefs,
@@ -283,6 +301,15 @@ export default function App() {
         board.id === b.id ? { ...board, ...p } : board,
       ),
     });
+  function openRaster(edit = false) {
+    if (edit && (!primary || primary.kind !== "image" || primary.locked)) {
+      flash("Select an unlocked image layer");
+      return;
+    }
+    setPlaying(false);
+    setPreview(false);
+    setRasterPaint(edit ? { layer: primary } : {});
+  }
   function openDocument(d: Document) {
     if (doc !== d && doc.boards.some((b) => b.objects.length))
       void archiveProject(doc).catch(() => {});
@@ -295,16 +322,58 @@ export default function App() {
     setSaved(true);
   }
   useEffect(() => {
-    const timer = setTimeout(() => {
+    if (recoveryReady) return;
+    let live = true;
+    const initial = latestDoc.current;
+    void loadRecovery()
+      .then((restored) => {
+        if (live && restored && latestDoc.current === initial) {
+          setHistory(history(restored));
+          setFitSignal((v) => v + 1);
+          setSaved(true);
+        } else if (live && !restored) {
+          recoveryFailedRevision.current = initial;
+          setSaved(false);
+        }
+      })
+      .catch(() => {
+        if (live) {
+          recoveryFailedRevision.current = initial;
+          setSaved(false);
+        }
+      })
+      .finally(() => {
+        if (live) setRecoveryReady(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [recoveryReady]);
+  useEffect(() => {
+    if (!recoveryReady || doc === recoveryFailedRevision.current) return;
+    let live = true;
+    const timer = setTimeout(async () => {
+      const raw = JSON.stringify(doc);
       try {
-        localStorage.setItem(STORAGE, JSON.stringify(doc));
-        setSaved(true);
+        localStorage.setItem(STORAGE, raw);
+        if (live) setSaved(true);
       } catch {
-        setSaved(false);
+        try {
+          await saveRecovery(raw);
+          if (live && latestDoc.current === doc) {
+            localStorage.setItem(STORAGE, "@indexeddb");
+            setSaved(true);
+          }
+        } catch {
+          if (live) setSaved(false);
+        }
       }
     }, 500);
-    return () => clearTimeout(timer);
-  }, [doc]);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [doc, recoveryReady]);
   useEffect(() => {
     document.documentElement.dataset.theme = light ? "light" : "dark";
   }, [light]);
@@ -404,6 +473,20 @@ export default function App() {
       flash("PNG exported");
     } catch (e) {
       flash(String(e));
+    }
+  }
+  async function batch(format: "svg" | "png" | "both") {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      await exportArtboards(doc, format, (n, total) =>
+        flash("Exporting artboard " + n + "/" + total),
+      );
+      flash("Artboard ZIP exported");
+    } catch (e) {
+      flash(String(e));
+    } finally {
+      setExporting(false);
     }
   }
   function exportAnimated() {
@@ -581,7 +664,13 @@ export default function App() {
       activeBoard: copyId,
       boards: [
         ...doc.boards,
-        { ...b, id: copyId, name: b.name + " copy", objects: copies },
+        {
+          ...b,
+          id: copyId,
+          name: b.name + " copy",
+          objects: copies,
+          pageX: b.pageX === undefined ? undefined : b.pageX + b.width + 100,
+        },
       ],
       tracks: [
         ...doc.tracks,
@@ -796,6 +885,9 @@ export default function App() {
       ["Export SVG", svg],
       ["Export PNG", png],
       ["Export Sketch", sketch],
+      ["Export all artboards as SVG ZIP", () => void batch("svg")],
+      ["Export all artboards as PNG ZIP", () => void batch("png")],
+      ["Export all artboards (SVG + PNG ZIP)", () => void batch("both")],
       ["Export animated SVG", exportAnimated],
       ["Export PNG frame sequence", () => void frames()],
       [
@@ -834,6 +926,46 @@ export default function App() {
       ["Subtract (back minus front)", () => boolean("subtract")],
       ["Intersect", () => boolean("intersect")],
       ["Exclude / XOR", () => boolean("exclude")],
+      [
+        "Clip to top selected shape",
+        () => {
+          try {
+            const layers = b.objects.filter(
+              (s) => selected.includes(s.id) && !s.locked && !s.hidden,
+            );
+            if (layers.length < 2)
+              throw Error(
+                "Select a closed front shape and at least one underlying layer",
+              );
+            const mask = layers.at(-1)!,
+              region = maskRegions(mask);
+            objects(
+              b.objects.map((s) =>
+                s.id === mask.id
+                  ? { ...s, hidden: true }
+                  : layers.includes(s)
+                    ? clipToRegion(s, region)
+                    : s,
+              ),
+            );
+            select(layers.slice(0, -1).map((s) => s.id));
+            flash("Outline clip created; source mask retained as hidden layer");
+          } catch (e) {
+            flash(String(e));
+          }
+        },
+      ],
+      [
+        "Release outline clip",
+        () =>
+          objects(
+            b.objects.map((s) =>
+              selected.includes(s.id) && !s.locked
+                ? { ...s, clipRegions: undefined }
+                : s,
+            ),
+          ),
+      ],
       ["Convert to editable path", () => pathEdit(toEditablePath)],
       ["Reverse path", () => pathEdit(reversePath)],
       ["Smooth path", () => pathEdit((s) => smoothNodes(toEditablePath(s)))],
@@ -871,6 +1003,8 @@ export default function App() {
     ],
     Studio: [
       ["Brush Studio", () => activateTool("brush")],
+      ["New raster paint layer", () => openRaster()],
+      ["Edit selected raster layer", () => openRaster(true)],
       [
         "Color Studio",
         () => {
@@ -895,6 +1029,11 @@ export default function App() {
             renderer: p.renderer === "svg" ? "canvas" : "svg",
           })),
       ],
+      [
+        "GPU WebGL2 renderer",
+        () => setPrefs((p) => ({ ...p, renderer: "gpu" })),
+      ],
+      ["SVG renderer", () => setPrefs((p) => ({ ...p, renderer: "svg" }))],
       ["Workspace settings", () => setSettings(true)],
       ["Command palette", () => setPalette(true)],
     ],
@@ -1021,6 +1160,15 @@ export default function App() {
               Export PNG
             </button>
             <button
+              disabled={exporting}
+              onClick={() => {
+                setMenu("");
+                void batch("both");
+              }}
+            >
+              Export all artboards (ZIP)
+            </button>
+            <button
               onClick={() => {
                 setMenu("");
                 sketch();
@@ -1133,20 +1281,30 @@ export default function App() {
             <Paintbrush size={14} />
             <span>Paint</span>
           </button>
+          <button
+            title="Raster Paint Studio"
+            aria-label="Raster Paint Studio"
+            onClick={() =>
+              openRaster(primary?.kind === "image" && !primary.locked)
+            }
+          >
+            <Image size={14} />
+            <span>Raster</span>
+          </button>
         </div>
         <span className="active-tool-label">{toolNames[tool]}</span>
         <div className="toolbar-group">
           <IconButton
             title={
-              prefs.renderer === "canvas"
+              prefs.renderer !== "svg"
                 ? "Switch to SVG renderer"
                 : "Switch to Canvas2D renderer"
             }
-            active={prefs.renderer === "canvas"}
+            active={prefs.renderer !== "svg"}
             onClick={() =>
               setPrefs((p) => ({
                 ...p,
-                renderer: p.renderer === "canvas" ? "svg" : "canvas",
+                renderer: p.renderer !== "svg" ? "svg" : "canvas",
               }))
             }
           >
@@ -1359,6 +1517,7 @@ export default function App() {
             preview={preview || playing}
             fitSignal={fitSignal}
             renderer={prefs.renderer}
+            onRendererStatus={setRendererStatus}
           />
           <Timeline
             doc={doc}
@@ -1464,7 +1623,7 @@ export default function App() {
           {b.width} × {b.height} px
         </span>
         <span>
-          {prefs.renderer === "canvas" ? "Canvas2D" : "SVG"} · {doc.fps} fps
+          {rendererStatus} · {doc.fps} fps
         </span>
         <span>0.1.0 · Development</span>
       </footer>
@@ -1577,6 +1736,31 @@ export default function App() {
             </button>
           </footer>
         </DialogShell>
+      )}
+      {rasterPaint && (
+        <RasterPaintStudio
+          board={b}
+          layer={rasterPaint.layer}
+          initialColor={brushColor}
+          close={() => setRasterPaint(null)}
+          apply={(s) => {
+            try {
+              const next = rasterPaint.layer
+                ? b.objects.map((o) => (o.id === s.id ? s : o))
+                : [...b.objects, s];
+              const d = replaceObjects(doc, next);
+              parseDocument(JSON.stringify(d));
+              apply(d);
+              select([s.id]);
+              setRasterPaint(null);
+              setStudio("inspector");
+              setTool("select");
+              flash("Raster layer saved");
+            } catch (e) {
+              flash(String(e));
+            }
+          }}
+        />
       )}
       {sketchReport && (
         <SketchReport

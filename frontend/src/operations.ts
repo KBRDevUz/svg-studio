@@ -139,6 +139,9 @@ export function applyOperations(base: Document, ops: Operation[]): Document {
           fill: solid(op.fill),
           name: op.name ?? s.name,
           text: op.text ?? s.text,
+          ...(op.text !== undefined && op.text !== s.text
+            ? { textRuns: undefined }
+            : {}),
         },
       ]);
       continue;

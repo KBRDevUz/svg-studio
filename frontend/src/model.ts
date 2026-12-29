@@ -66,6 +66,19 @@ export const defaultTypography: Typography = {
   underline: false,
   strike: false,
 };
+export type TextRun = {
+  start: number;
+  end: number;
+  family: string;
+  fontSize: number;
+  weight: number;
+  italic: boolean;
+  color: string;
+  opacity: number;
+  letterSpacing: number;
+  underline: boolean;
+  strike: boolean;
+};
 export type Paint =
   | { kind: "solid"; color: string }
   | {
@@ -105,12 +118,15 @@ export type Shape = {
   text: string;
   fontSize: number;
   regions?: [number, number][][][];
+  clipRegions?: [number, number][][][];
   groupPath?: { id: string; name: string }[];
   evenOdd?: boolean;
   brush?: BrushStroke;
   imageData?: string;
   appearance?: Appearance;
   typography?: Typography;
+  textRuns?: TextRun[];
+  sketchStyle?: { id: string; name: string };
 };
 export type Keyframe = {
   time: number;
@@ -145,6 +161,8 @@ export type Board = {
   backgroundOpacity?: number;
   pageName?: string;
   pageId?: string;
+  pageX?: number;
+  pageY?: number;
 };
 export type Document = {
   version: 1;
@@ -390,7 +408,9 @@ export function parseDocument(raw: string): Document {
         (!validColor(b.background) || b.background === "none")) ||
       (b.backgroundOpacity !== undefined && !unit(b.backgroundOpacity)) ||
       (b.pageName !== undefined && !str(b.pageName, 200)) ||
-      (b.pageId !== undefined && !str(b.pageId, 200))
+      (b.pageId !== undefined && !str(b.pageId, 200)) ||
+      (b.pageX !== undefined && !num(b.pageX)) ||
+      (b.pageY !== undefined && !num(b.pageY))
     )
       throw Error("Invalid board metadata");
     ids.add(b.id);
@@ -462,27 +482,28 @@ export function parseDocument(raw: string): Document {
           new Set(s.groupPath.map((g) => g.id)).size !== s.groupPath.length)
       )
         throw Error("Invalid group path");
-      if (s.regions !== undefined) {
-        if (!Array.isArray(s.regions) || s.regions.length > 1000)
-          throw Error("Invalid compound region");
-        let points = 0;
-        for (const poly of s.regions) {
-          if (!Array.isArray(poly) || !poly.length || poly.length > 1000)
-            throw Error("Invalid compound polygon");
-          for (const ring of poly) {
-            if (
-              !Array.isArray(ring) ||
-              ring.length < 4 ||
-              ring.some(
-                (p) => !Array.isArray(p) || p.length !== 2 || !p.every(num),
+      for (const region of [s.regions, s.clipRegions])
+        if (region !== undefined) {
+          if (!Array.isArray(region) || region.length > 1000)
+            throw Error("Invalid compound region");
+          let points = 0;
+          for (const poly of region) {
+            if (!Array.isArray(poly) || !poly.length || poly.length > 1000)
+              throw Error("Invalid compound polygon");
+            for (const ring of poly) {
+              if (
+                !Array.isArray(ring) ||
+                ring.length < 4 ||
+                ring.some(
+                  (p) => !Array.isArray(p) || p.length !== 2 || !p.every(num),
+                )
               )
-            )
-              throw Error("Invalid compound ring");
-            points += ring.length;
-            if (points > 20000) throw Error("Compound path limit exceeded");
+                throw Error("Invalid compound ring");
+              points += ring.length;
+              if (points > 20000) throw Error("Compound path limit exceeded");
+            }
           }
         }
-      }
       if (s.appearance !== undefined) {
         const a = s.appearance;
         if (
@@ -546,6 +567,52 @@ export function parseDocument(raw: string): Document {
           )
         )
           throw Error("Invalid typography");
+      }
+      if (
+        s.sketchStyle !== undefined &&
+        (!record(s.sketchStyle) ||
+          !str(s.sketchStyle.id, 200) ||
+          !str(s.sketchStyle.name, 200))
+      )
+        throw Error("Invalid Sketch style reference");
+      if (s.textRuns !== undefined) {
+        if (
+          s.kind !== "text" ||
+          !Array.isArray(s.textRuns) ||
+          s.textRuns.length > 256
+        )
+          throw Error("Invalid text runs");
+        let end = 0;
+        for (const r of s.textRuns) {
+          if (
+            !record(r) ||
+            !num(r.start) ||
+            !num(r.end) ||
+            !Number.isInteger(r.start) ||
+            !Number.isInteger(r.end) ||
+            r.start < end ||
+            r.end <= r.start ||
+            r.end > s.text.length ||
+            !str(r.family, 200) ||
+            !r.family.trim() ||
+            !/^[-\p{L}\p{N} ., _]+$/u.test(r.family) ||
+            !num(r.fontSize) ||
+            r.fontSize < 1 ||
+            r.fontSize > 1000 ||
+            !num(r.weight) ||
+            r.weight < 100 ||
+            r.weight > 900 ||
+            !validColor(r.color) ||
+            !unit(r.opacity) ||
+            !num(r.letterSpacing) ||
+            Math.abs(r.letterSpacing) > 100 ||
+            ["italic", "underline", "strike"].some(
+              (k) => typeof r[k] !== "boolean",
+            )
+          )
+            throw Error("Invalid text run");
+          end = r.end;
+        }
       }
       const f = s.fill;
       if (

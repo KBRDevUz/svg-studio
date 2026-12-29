@@ -57,3 +57,48 @@ describe("Sketch compatibility", () => {
       /Unsafe/,
     ));
 });
+
+it("imports outline mask chains and preserves break-mask flags and artboard placement", () => {
+  const base = (name: string, x: number, y: number, w: number, h: number) => ({
+    _class: "rectangle",
+    name,
+    frame: { x, y, width: w, height: h },
+    style: {
+      fills: [
+        { fillType: 0, isEnabled: true, color: { red: 1, green: 0, blue: 0 } },
+      ],
+    },
+  });
+  const bytes = zipSync({
+    "meta.json": json({ version: 146 }),
+    "document.json": json({ pages: [{ _ref: "pages/p" }] }),
+    "pages/p.json": json({
+      _class: "page",
+      name: "Design",
+      layers: [
+        {
+          _class: "artboard",
+          name: "Mask",
+          frame: { x: -70, y: 240, width: 300, height: 200 },
+          layers: [
+            {
+              ...base("Mask outline", 20, 30, 50, 40),
+              hasClippingMask: true,
+              clippingMaskMode: 0,
+            },
+            base("Clipped", 0, 0, 100, 100),
+            {
+              ...base("Unclipped", 100, 0, 80, 80),
+              shouldBreakMaskChain: true,
+            },
+          ],
+        },
+      ],
+    }),
+  });
+  const b = importSketch(bytes).document.boards[0];
+  expect(b.pageX).toBe(-70);
+  expect(b.pageY).toBe(240);
+  expect(b.objects[1].clipRegions?.[0][0][0]).toEqual([0.2, 0.3]);
+  expect(b.objects[2].clipRegions).toBeUndefined();
+});

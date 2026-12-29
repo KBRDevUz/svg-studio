@@ -13,9 +13,12 @@ import {
   parseDocument,
   Appearance,
   defaultTypography,
+  TextRun,
   polygonPoints,
 } from "./model";
 import { bytesDataUrl } from "./images";
+import { clipToRegion, maskRegions } from "./clipping";
+import type { MultiPolygon } from "polygon-clipping";
 import { booleanShapes } from "./geometry";
 type J = Record<string, unknown>;
 export type CompatibilityReport = {
@@ -214,20 +217,29 @@ export function importSketch(
     "Document",
     "Sketch source is not modified. Editable content is converted into a native document; inspect fidelity notes before exporting.",
   );
+  const styleNames = new Map<string, string>();
   const styles = new Map<string, J>(),
     symbols = new Map<string, J>();
   for (const container of [source.layerStyles, source.layerTextStyles])
     for (const item of arr(rec(container).objects).map(rec)) {
       const id = str(item.do_objectID);
-      if (id) styles.set(id, rec(item.value));
+      if (id) {
+        styles.set(id, rec(item.value));
+        styleNames.set(id, str(item.name, "Shared style").slice(0, 200));
+      }
     }
   for (const item of [
     ...arr(source.foreignLayerStyles),
     ...arr(source.foreignTextStyles),
   ].map(rec)) {
     const entry = rec(item.localSharedStyle ?? item.sharedStyle);
-    if (str(entry.do_objectID))
+    if (str(entry.do_objectID)) {
       styles.set(str(entry.do_objectID), rec(entry.value));
+      styleNames.set(
+        str(entry.do_objectID),
+        str(entry.name, "Shared style").slice(0, 200),
+      );
+    }
   }
   for (const item of arr(source.foreignSymbols).map(rec)) {
     const m = rec(item.symbolMaster ?? item.originalMaster);
@@ -257,6 +269,7 @@ export function importSketch(
   doc.boards = [];
   let objects = 0,
     embedded = 0;
+  const imageCache = new Map<string, string>();
   function paint(layer: J, name: string): Paint {
     const style = rec(layer.style),
       fills = arr(style.fills)
@@ -395,6 +408,74 @@ export function importSketch(
     s.appearance = appearance;
     s.evenOdd = num(style.windingRule) === 1 || s.evenOdd;
   }
+  function walkSiblings(
+    values: unknown[],
+    board: Board,
+    parent: Transform,
+    groups: { id: string; name: string }[],
+    depth: number,
+    parentOpacity = 1,
+    chain: string[] = [],
+    overrides: Map<string, unknown> = new Map(),
+  ) {
+    let mask: MultiPolygon | undefined;
+    for (const value of values) {
+      const l = rec(value),
+        name = str(l.name, "Layer");
+      if (l.shouldBreakMaskChain === true) mask = undefined;
+      const start = board.objects.length;
+      walk(
+        value,
+        board,
+        parent,
+        groups,
+        depth,
+        parentOpacity,
+        chain,
+        overrides,
+      );
+      if (mask !== undefined) {
+        for (let i = start; i < board.objects.length; i++)
+          try {
+            board.objects[i] = clipToRegion(board.objects[i], mask);
+          } catch (e) {
+            note("partial", name, "Outline clipping failed: " + String(e));
+          }
+      }
+      if (l.hasClippingMask === true) {
+        if (num(l.clippingMaskMode) !== 0) {
+          note(
+            "partial",
+            name,
+            "Alpha mask not supported; mask chain left unclipped.",
+          );
+          mask = undefined;
+          continue;
+        }
+        const leaves = board.objects.slice(start);
+        if (leaves.length === 1 && !leaves[0].hidden) {
+          try {
+            mask = maskRegions(leaves[0]);
+            note(
+              "partial",
+              name,
+              "Outline mask retained as editable source and per-layer clipped geometry; live mask linkage is not retained.",
+            );
+          } catch (e) {
+            mask = undefined;
+            note("partial", name, "Unsupported mask geometry: " + String(e));
+          }
+        } else {
+          mask = undefined;
+          note(
+            "partial",
+            name,
+            "Complex or invisible mask source not converted.",
+          );
+        }
+      }
+    }
+  }
   function walk(
     value: unknown,
     board: Board,
@@ -407,7 +488,18 @@ export function importSketch(
   ) {
     if (depth > 16) throw Error("Sketch nesting exceeds limit");
     if (++objects > 10000) throw Error("Sketch layer count exceeds limit");
-    const layer = resolve(rec(value)),
+    const raw = rec(value),
+      overrideStyle =
+        overrides.get(str(raw.do_objectID) + "_layerStyle") ??
+        overrides.get(str(raw.do_objectID) + "_textStyle");
+    const layer =
+        typeof overrideStyle === "string" && styles.has(overrideStyle)
+          ? {
+              ...raw,
+              sharedStyleID: overrideStyle,
+              style: styles.get(overrideStyle),
+            }
+          : resolve(raw),
       name = str(layer.name, "Layer"),
       cls = str(layer._class),
       f = frame(layer),
@@ -426,8 +518,7 @@ export function importSketch(
       0,
       1,
     );
-    if (layer.hasClippingMask)
-      note("partial", name, "Clipping mask not converted.");
+
     if (layer.sharedStyleID && !styles.has(str(layer.sharedStyleID)))
       note(
         "partial",
@@ -439,7 +530,10 @@ export function importSketch(
         layer.isVisible !== false &&
         overrides.get(lid + "_isVisible") !== false;
     if (cls === "symbolInstance") {
-      const symbolId = str(layer.symbolID),
+      const symbolId = str(
+          overrides.get(lid + "_symbolID"),
+          str(layer.symbolID),
+        ),
         master = symbols.get(symbolId);
       if (!master || chain.includes(symbolId) || chain.length >= 8) {
         note("unsupported", name, "Unresolved or cyclic symbol instance");
@@ -456,7 +550,9 @@ export function importSketch(
           "Nonuniform symbol scale fitted uniformly; responsive constraints not converted.",
         );
       const group = { id: uid(), name: name.slice(0, 200) },
-        local = new Map(overrides);
+        local = new Map<string, unknown>();
+      for (const [k, v] of overrides)
+        if (k.startsWith(lid + "/")) local.set(k.slice(lid.length + 1), v);
       for (const ov of arr(layer.overrideValues).map(rec)) {
         const key = str(ov.overrideName),
           match = /^([^/]+)_(stringValue|isVisible)$/.exec(key);
@@ -475,17 +571,16 @@ export function importSketch(
       );
       const t = { ...here, ...centerOffset, scale: (here.scale ?? 1) * scale };
       const start = board.objects.length;
-      for (const child of arr(master.layers))
-        walk(
-          child,
-          board,
-          t,
-          [...groups, group],
-          depth + 1,
-          opacity,
-          [...chain, symbolId],
-          local,
-        );
+      walkSiblings(
+        arr(master.layers),
+        board,
+        t,
+        [...groups, group],
+        depth + 1,
+        opacity,
+        [...chain, symbolId],
+        local,
+      );
       for (const s of board.objects.slice(start)) {
         if (!visible) s.hidden = true;
         if (layer.isLocked === true) s.locked = true;
@@ -502,23 +597,22 @@ export function importSketch(
         start = board.objects.length,
         before = report.imported;
       const children = arr(layer.layers);
-      for (const child of children)
-        walk(
-          child,
-          board,
-          here,
-          [...groups, group],
-          depth + 1,
-          cls === "shapeGroup" ? parentOpacity : opacity,
-          chain,
-          overrides,
-        );
+      walkSiblings(
+        children,
+        board,
+        here,
+        [...groups, group],
+        depth + 1,
+        cls === "shapeGroup" ? parentOpacity : opacity,
+        chain,
+        overrides,
+      );
       const leaves = board.objects.slice(start);
       if (
         cls === "shapeGroup" &&
         leaves.length === children.length &&
         leaves.length &&
-        leaves.every((s) => !s.hidden) &&
+        leaves.every((s) => !s.hidden && s.clipRegions === undefined) &&
         children.every(
           (v) =>
             !["group", "symbolInstance", "shapeGroup"].includes(
@@ -709,10 +803,12 @@ export function importSketch(
               ? "right"
               : "left",
         lineHeight: clamp(
-          num(
+          (num(
             paragraph.maximumLineHeight ?? paragraph.minimumLineHeight,
-            s.fontSize * 1.2,
-          ) / s.fontSize,
+            num(font.size, 16) * 1.2,
+          ) *
+            (here.scale ?? 1)) /
+            s.fontSize,
           0.5,
           5,
         ),
@@ -727,8 +823,101 @@ export function importSketch(
           1,
         ),
       };
-      if (arr(a.attributes).length > 1)
-        note("partial", name, "Multiple text runs flattened to first style.");
+      if (arr(a.attributes).length > 1) {
+        if (s.text !== str(a.string, ""))
+          note(
+            "partial",
+            name,
+            "Changed symbol string uses first text style; original ranges not applicable.",
+          );
+        else {
+          const runs: TextRun[] = [];
+          for (const raw of arr(a.attributes).slice(0, 256)) {
+            const r = rec(raw),
+              start = num(r.location, -1),
+              end = start + num(r.length);
+            if (
+              !Number.isInteger(start) ||
+              !Number.isInteger(end) ||
+              start < 0 ||
+              end <= start ||
+              end > s.text.length
+            )
+              continue;
+            const attrs = {
+                ...rec(textStyle.encodedAttributes),
+                ...rec(r.attributes),
+              },
+              f = rec(rec(attrs.MSAttributedStringFontAttribute).attributes),
+              post = str(f.name, s.typography.family);
+            const family =
+              (post.startsWith("Helvetica")
+                ? "Helvetica"
+                : post.replace(
+                    /[-_](Bold|Italic|Oblique|Regular|Medium|Light).*$/i,
+                    "",
+                  )
+              )
+                .replace(/[^-\p{L}\p{N} ., _]/gu, "")
+                .trim()
+                .slice(0, 200) || s.typography.family;
+            runs.push({
+              start,
+              end,
+              family,
+              fontSize: clamp(
+                num(f.size, num(font.size, 16)) * (here.scale ?? 1),
+                1,
+                1000,
+              ),
+              weight: /bold/i.test(post)
+                ? 700
+                : /medium/i.test(post)
+                  ? 500
+                  : /light/i.test(post)
+                    ? 300
+                    : 400,
+              italic: /italic|oblique/i.test(post),
+              color: attrs.MSAttributedStringColorAttribute
+                ? rgb(attrs.MSAttributedStringColorAttribute)
+                : s.fill.kind === "solid"
+                  ? s.fill.color
+                  : "#000000",
+              opacity: clamp(
+                num(rec(attrs.MSAttributedStringColorAttribute).alpha, 1),
+                0,
+                1,
+              ),
+              letterSpacing: clamp(
+                num(attrs.kerning) * (here.scale ?? 1),
+                -100,
+                100,
+              ),
+              underline: num(attrs.underlineStyle) !== 0,
+              strike: num(attrs.strikethroughStyle) !== 0,
+            });
+          }
+          let end = 0;
+          s.textRuns = runs
+            .sort((a, b) => a.start - b.start)
+            .filter((r) => {
+              if (r.start < end) return false;
+              end = r.end;
+              return true;
+            });
+          if (s.textRuns.length !== arr(a.attributes).length)
+            note(
+              "partial",
+              name,
+              "Invalid, overlapping or excess styled ranges omitted.",
+            );
+          note(
+            "info",
+            name,
+            "Multiple editable text ranges retained; platform font metrics and wrapping may differ.",
+          );
+        }
+      }
     } else if (cls === "bitmap") {
       const ref = str(rec(layer.image)._ref),
         file = files[ref] ?? files["images/" + ref];
@@ -737,9 +926,14 @@ export function importSketch(
         return;
       }
       try {
-        embedded += file.length;
-        if (embedded > 10_000_000)
-          throw Error("Document image budget exceeded");
+        let imageData = imageCache.get(ref);
+        if (!imageData) {
+          embedded += file.length;
+          if (embedded > 10_000_000)
+            throw Error("Document image budget exceeded");
+          imageData = bytesDataUrl(file);
+          imageCache.set(ref, imageData);
+        }
         s = {
           ...shape(
             "image",
@@ -748,7 +942,7 @@ export function importSketch(
             effectiveW,
             effectiveH,
           ),
-          imageData: bytesDataUrl(file),
+          imageData,
           fill: solid("none"),
         };
       } catch (e) {
@@ -767,6 +961,12 @@ export function importSketch(
     s.appearance = { ...s.appearance, flipY: here.flip === -1 };
     if (cls !== "text" && cls !== "bitmap") s.fill = paint(layer, name);
     styleShape(s, layer, name, parentOpacity);
+    const styleId = str(layer.sharedStyleID);
+    if (styleId && styleNames.has(styleId))
+      s.sketchStyle = {
+        id: styleId.slice(0, 200),
+        name: styleNames.get(styleId)!,
+      };
     board.objects.push(s);
     report.imported++;
   }
@@ -796,6 +996,8 @@ export function importSketch(
           name: str(layer.name, "Artboard"),
           pageId,
           pageName: pageLabel,
+          pageX: f.x,
+          pageY: f.y,
           ...(layer.hasBackgroundColor === true
             ? {
                 background: rgb(layer.backgroundColor),
@@ -810,7 +1012,7 @@ export function importSketch(
           height: f.h,
           objects: [],
         };
-      for (const child of arr(layer.layers)) walk(child, board, origin, [], 0);
+      walkSiblings(arr(layer.layers), board, origin, [], 0);
       doc.boards.push(board);
     }
     if (rootLayers.length || !layers.length) {
@@ -836,8 +1038,7 @@ export function importSketch(
         ),
         objects: [],
       };
-      for (const layer of rootLayers)
-        walk(layer, board, { x: -left, y: -top, angle: 0 }, [], 0);
+      walkSiblings(rootLayers, board, { x: -left, y: -top, angle: 0 }, [], 0);
       doc.boards.push(board);
     }
   }

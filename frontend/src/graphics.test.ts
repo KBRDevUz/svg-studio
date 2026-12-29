@@ -40,3 +40,20 @@ describe("graphics engine", () => {
     expect(() => flattenPath([{ x: 0, y: 0 }], false, 0)).toThrow();
   });
 });
+
+import { triangulate, gpuMesh } from "./renderGpu";
+describe("GPU geometry", () => {
+  it("triangulates a concave star and rejects a self-intersecting path", () => {
+    const star = shape("star", 0, 0, 100, 100);
+    const vertices = gpuMesh(star)!;
+    expect(vertices.length).toBe(48);
+    expect(
+      triangulate([
+        { x: 0, y: 0 },
+        { x: 10, y: 10 },
+        { x: 0, y: 10 },
+        { x: 10, y: 0 },
+      ]),
+    ).toBeNull();
+  });
+});

@@ -79,3 +79,20 @@ describe("editable document", () => {
     expect(out).not.toContain("<script>");
   });
 });
+
+import { baseRun } from "./richText";
+import { clipToRegion, maskRegions } from "./clipping";
+it("validates rich UTF-16 ranges and normalized outline clip geometry", () => {
+  const s = shape("text", 10, 20, 100, 40);
+  s.text = "Hi😀";
+  s.textRuns = [{ ...baseRun(s, 2, 4), color: "#112233" }];
+  const clipped = clipToRegion(s, maskRegions(shape("rect", 10, 20, 50, 40)));
+  const d = replaceObjects(newDocument(), [clipped]);
+  expect(parseDocument(JSON.stringify(d))).toEqual(d);
+  expect(svgMarkup(d)).toContain("clip-path");
+  expect(svgMarkup(d)).toContain("#112233");
+  s.textRuns[0].end = 5;
+  expect(() => parseDocument(JSON.stringify(replaceObjects(d, [s])))).toThrow(
+    /text run/,
+  );
+});

@@ -5,6 +5,8 @@ import schemas from "@sketch-hq/sketch-file-format";
 import { exportSketch } from "./sketchExport";
 import { newDocument, shape, solid, defaultTypography } from "./model";
 import { importSketch } from "./sketch";
+import { clipToRegion, maskRegions } from "./clipping";
+import { baseRun } from "./richText";
 import { booleanShapes } from "./geometry";
 describe("Sketch writer", () => {
   it("generates page, document, meta and user JSON accepted by pinned public schema", () => {
@@ -16,6 +18,7 @@ describe("Sketch writer", () => {
       p = shape("path", 200, 200, 100, 100),
       im = shape("image", 10, 250, 20, 20);
     r.radius = 12;
+    r.sketchStyle = { id: "source-red", name: "Brand surface" };
     r.appearance = {
       shadow: { x: 2, y: 4, opacity: 0.25, blur: 8, color: "#000000" },
       dash: [4, 2],
@@ -45,7 +48,28 @@ describe("Sketch writer", () => {
       [shape("rect", 0, 0, 100, 100), shape("rect", 30, 30, 30, 30)],
       "subtract",
     )!;
-    b.objects = [r, o, t, p, im, cut];
+    t.textRuns = [
+      { ...baseRun(t, 0, 5), color: "#d12244", fontSize: 24 },
+      { ...baseRun(t, 6, t.text.length), color: "#2244aa", weight: 400 },
+    ];
+    const duplicate = {
+      ...r,
+      id: shape("rect", 0, 0, 10, 10).id,
+      x: 260,
+      groupPath: undefined,
+    };
+    b.objects = [
+      r,
+      o,
+      t,
+      p,
+      clipToRegion(im, maskRegions(shape("ellipse", 10, 250, 20, 20))),
+      cut,
+      duplicate,
+      { ...im, id: shape("image", 0, 0, 1, 1).id, x: 50 },
+    ];
+    b.pageX = -150;
+    b.pageY = 275;
     b.background = "#f1f1f1";
     r.groupPath = o.groupPath = [{ id: "group", name: "Editable group" }];
     const { bytes, report } = exportSketch(d);
@@ -72,7 +96,33 @@ describe("Sketch writer", () => {
       ).toBe(true);
     }
     expect(report.unsupported).toBe(0);
+    expect(
+      JSON.parse(strFromU8(files["document.json"])).layerStyles.objects,
+    ).toHaveLength(1);
+    expect(
+      Object.keys(files).filter((k) => k.startsWith("images/")),
+    ).toHaveLength(1);
     const restored = importSketch(bytes, "roundtrip.sketch");
+    expect(
+      restored.document.boards[0].objects.filter(
+        (s) => s.sketchStyle?.name === "Brand surface",
+      ),
+    ).toHaveLength(2);
+    expect(restored.document.boards[0].pageX).toBe(-150);
+    expect(restored.document.boards[0].pageY).toBe(275);
+    const text = restored.document.boards[0].objects.find(
+      (s) => s.kind === "text",
+    )!;
+    expect(text.textRuns?.[0]).toMatchObject({
+      start: 0,
+      end: 5,
+      color: "#d12244",
+      fontSize: 24,
+    });
+    expect(
+      restored.document.boards[0].objects.find((s) => s.kind === "image")
+        ?.clipRegions?.length,
+    ).toBeGreaterThan(0);
     expect(
       restored.document.boards[0].objects.some(
         (s) => s.name === "Editable group",

@@ -1,5 +1,7 @@
 import { memo } from "react";
 import { Shape, polygonPoints, pathData } from "./model";
+import { richLines, runDecoration } from "./richText";
+import { clipData, clipId } from "./clipping";
 import { fillValue, gradientId } from "./format";
 import {
   shapeTransform,
@@ -24,6 +26,9 @@ export const Artwork = memo(function Artwork({ s }: { s: Shape }) {
   return (
     <g
       transform={shapeTransform(s)}
+      clipPath={
+        s.clipRegions !== undefined ? `url(#${clipId(s.id)})` : undefined
+      }
       fill={fillValue(s)}
       stroke={s.stroke}
       strokeWidth={s.strokeWidth}
@@ -39,6 +44,11 @@ export const Artwork = memo(function Artwork({ s }: { s: Shape }) {
       filter={hasEffect(s) ? `url(#${effectId(s.id)})` : undefined}
     >
       <defs>
+        {s.clipRegions !== undefined && (
+          <clipPath id={clipId(s.id)} clipPathUnits="userSpaceOnUse">
+            <path d={clipData(s)} fillRule="evenodd" clipRule="evenodd" />
+          </clipPath>
+        )}
         {f.kind !== "solid" &&
           (f.kind === "linear" ? (
             <linearGradient id={gradientId(s.id)} {...gradientAttributes(f)}>
@@ -129,15 +139,39 @@ export const Artwork = memo(function Artwork({ s }: { s: Shape }) {
           letterSpacing={t.letterSpacing}
           textDecoration={t.decoration}
         >
-          {t.lines.map((line, i) => (
-            <tspan
-              key={i}
-              x={t.x}
-              y={s.fontSize + i * s.fontSize * t.lineHeight}
-            >
-              {line}
-            </tspan>
-          ))}
+          {s.textRuns?.length
+            ? richLines(s).map((line, i) => (
+                <tspan
+                  key={i}
+                  x={t.x}
+                  y={s.fontSize + i * s.fontSize * t.lineHeight}
+                >
+                  {line.map((r, j) => (
+                    <tspan
+                      key={j}
+                      fontFamily={r.family}
+                      fontSize={r.fontSize}
+                      fontWeight={r.weight}
+                      fontStyle={r.italic ? "italic" : "normal"}
+                      fill={r.color}
+                      fillOpacity={r.opacity}
+                      letterSpacing={r.letterSpacing}
+                      textDecoration={runDecoration(r)}
+                    >
+                      {r.text}
+                    </tspan>
+                  ))}
+                </tspan>
+              ))
+            : t.lines.map((line, i) => (
+                <tspan
+                  key={i}
+                  x={t.x}
+                  y={s.fontSize + i * s.fontSize * t.lineHeight}
+                >
+                  {line}
+                </tspan>
+              ))}
         </text>
       )}
     </g>

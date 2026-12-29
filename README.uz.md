@@ -17,8 +17,10 @@ SVG Studio KBRDevUz tomonidan yuritiladigan Rust, React, TypeScript va Tauri 2 a
 - Rang konvertatsiyasi, palitralar, rang uyg‘unligi, gradientlar, kontrast, rang almashtirish va rasmdan palitra olish.
 - Timeline, keyframe, easing, animatsiya preview, animated SVG (mos xususiyatlar) va PNG frame ZIP.
 - SVG, .svgstudio, raster rasmlar va Sketch importi; tahrirlanadigan .sketch ZIP eksporti, sahifa/artboardlar, guruhlar, path, matn, rasmlar va moslik hisoboti. Sketch v146 sxemasi bo‘yicha avtomatik test mavjud; macOS Sketch dasturida ochilishi hali tekshirilmagan.
-- SVG va Canvas2D grafik rejimlari, spatial index, adaptive Bézier tessellation, Rust geometriya moduli, SVG arc/path parsing.
+- SVG, Canvas2D va real WebGL2 GPU grafik rejimlari: GLSL shaderlar, oddiy kontur tessellation, rang gradientlari, bitmap texture keshi, murakkab qatlamlar uchun Canvas2D fallback; spatial index, adaptive Bézier tessellation, Rust geometriya moduli, SVG arc/path parsing.
 - Design/Motion/Paint ish muhiti, Project Hub, Ctrl+K buyruq qidiruvi, lokal shablon va asset/style token kutubxonasi, sozlanadigan panellar.
+- Raster Paint Studio: 13 ta haqiqiy piksel asbobi, clone, smudge, eraser, fill, selection, gradient, filtrlar, tile undo/redo va PNG qatlamga saqlash; 1536 × 1536 ishchi limit.
+- Sketch outline maskalari va mask chain, artboard X/Y, shared style reference, nested override, mixed text ranges, bitmap deduplication. SVG/PNG batch ZIP.
 - Fill/stroke alpha, gradient geometriyasi, soya, blur, blend mode, flip, dash, cap/join va kengaytirilgan matn sozlamalari.
 - AI Studio: 15 provayder konfiguratsiyasi, model ro‘yxati, streaming, 34 prompt, o‘zgarishlarni tasdiqlash yoki rad etish.
 - MCP HTTP client va Rust stdio snapshot server; xavfsiz izolyatsiyalangan WASM plugin muhiti.
@@ -42,6 +44,6 @@ Loyihani .svgstudio holatida saqlang; SVG/PNG eksporti alohida ishlaydi. API kal
 
 ## Holati va litsenziyasi
 
-Professional raster bo‘yoq simulyatsiyasi, to‘liq Sketch round-trip, ICC rang profillari, ilg‘or tipografiya, video eksport, mobil platformalar, hamkorlik va boshqa tizimlar hali yakunlanmagan. Amaldagi va rejalangan imkoniyatlar [roadmap](docs/roadmap.md)da aniq ajratilgan.
+Fizik raster bo‘yoq simulyatsiyasi va 30+ paint asboblari, to‘liq Sketch round-trip va zamonaviy format versiyalari, WebGPU va GPU stress-testlar, ICC rang profillari, ilg‘or tipografiya, video eksport, mobil platformalar, hamkorlik va boshqa tizimlar hali yakunlanmagan. Amaldagi va rejalangan imkoniyatlar [roadmap](docs/roadmap.md)da aniq ajratilgan.
 
 **GPL-3.0-only** — GNU General Public License v3. To‘liq matn [LICENSE](LICENSE) faylida. Tarqatiladigan o‘zgartirilgan GPL kodi uchun litsenziyaning manba kodiga doir shartlariga rioya qilish kerak. Ilovada yaratgan original dizaynlaringiz avtomatik ravishda GPL bo‘lib qolmaydi.

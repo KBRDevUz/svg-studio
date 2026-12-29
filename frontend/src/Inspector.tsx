@@ -164,6 +164,22 @@ export function Inspector({
               onChange={(height) => patchBoard({ height })}
             />
           </div>
+          <div className="field-grid">
+            <Field
+              label="Page X"
+              value={board.pageX ?? 0}
+              min={-1000000}
+              max={1000000}
+              onChange={(pageX) => patchBoard({ pageX })}
+            />
+            <Field
+              label="Page Y"
+              value={board.pageY ?? 0}
+              min={-1000000}
+              max={1000000}
+              onChange={(pageY) => patchBoard({ pageY })}
+            />
+          </div>
           <label className="check-row">
             <input
               type="checkbox"
@@ -254,6 +270,14 @@ export function Inspector({
         <span className="panel-small">{s.locked ? "Locked" : "Editable"}</span>
       </div>
       <fieldset disabled={s.locked} className="inspector-fields">
+        {s.sketchStyle && (
+          <div className="sketch-style-ref">
+            <small>Sketch shared style · {s.sketchStyle.name}</small>
+            <button onClick={() => set({ sketchStyle: undefined })}>
+              Detach
+            </button>
+          </div>
+        )}
         <Section title="Properties">
           <input
             className="wide"
@@ -615,8 +639,56 @@ export function Inspector({
               rows={3}
               aria-label="Text content"
               value={s.text}
-              onChange={(e) => set({ text: e.target.value })}
+              onChange={(e) =>
+                set({ text: e.target.value, textRuns: undefined })
+              }
             />
+            {!!s.textRuns?.length && (
+              <div className="rich-text-runs">
+                <p>
+                  {s.textRuns.length} styled text ranges. Editing text content
+                  resets range styles.
+                </p>
+                {s.textRuns.map((r, i) => (
+                  <div key={i}>
+                    <span title={s.text.slice(r.start, r.end)}>
+                      {s.text.slice(r.start, r.end).slice(0, 22)}
+                    </span>
+                    <input
+                      aria-label={"Range " + (i + 1) + " color"}
+                      type="color"
+                      value={r.color === "none" ? "#000000" : r.color}
+                      onChange={(e) =>
+                        set({
+                          textRuns: s.textRuns!.map((v, j) =>
+                            j === i ? { ...v, color: e.target.value } : v,
+                          ),
+                        })
+                      }
+                    />
+                    <input
+                      aria-label={"Range " + (i + 1) + " size"}
+                      type="number"
+                      min={1}
+                      max={1000}
+                      value={r.fontSize}
+                      onChange={(e) => {
+                        const v = e.target.valueAsNumber;
+                        if (v >= 1 && v <= 1000)
+                          set({
+                            textRuns: s.textRuns!.map((t, j) =>
+                              j === i ? { ...t, fontSize: v } : t,
+                            ),
+                          });
+                      }}
+                    />
+                  </div>
+                ))}
+                <button onClick={() => set({ textRuns: undefined })}>
+                  Use one text style
+                </button>
+              </div>
+            )}
             <Field
               label="Size"
               value={s.fontSize}
