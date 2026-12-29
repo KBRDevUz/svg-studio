@@ -1,0 +1,9 @@
+node_modules/
+dist/
+target/
+*.local
+.DS_Store
+coverage/
+apps/desktop/src-tauri/icons/
+test-results/
+playwright-report/
