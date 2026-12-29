@@ -1,7 +1,10 @@
 """Stage precisely the expected packages for v0.1.0; reject missing/duplicate assets."""
 import hashlib
+import json
+import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import zipfile
 
@@ -47,6 +50,26 @@ with zipfile.ZipFile(DEST / f"SVG-Studio-{VERSION}-web.zip", "w", zipfile.ZIP_DE
     archive.write(ROOT / "docs/release-0.1.0.md", "RELEASE-NOTES.md")
 
 shutil.copyfile(ROOT / "LICENSE", DEST / "LICENSE.txt")
+# Archive the exact tagged source, not working-tree/generated binaries.
+revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+expected_revision = os.getenv("GITHUB_SHA")
+if expected_revision and revision != expected_revision:
+    raise ValueError("Checkout does not match the authorized release commit")
+subprocess.run(
+    ["git", "archive", "--format=zip", f"--prefix=SVG-Studio-{VERSION}-source/",
+     f"--output={DEST.resolve() / f'SVG-Studio-{VERSION}-source.zip'}", revision],
+    cwd=ROOT, check=True,
+)
+(DEST / "RELEASE-PROVENANCE.json").write_text(
+    json.dumps({
+        "version": VERSION,
+        "sourceCommit": revision,
+        "testedCommit": os.getenv("TESTED_COMMIT", revision),
+        "ciRun": os.getenv("TESTED_RUN", os.getenv("GITHUB_RUN_ID")),
+        "releaseRun": os.getenv("GITHUB_RUN_ID"),
+    }, indent=2) + "\n",
+    encoding="utf-8",
+)
 with (DEST / "SHA256SUMS.txt").open("w", newline="\n") as sums:
     for p in sorted(DEST.iterdir()):
         if p.name == "SHA256SUMS.txt":
@@ -54,3 +77,4 @@ with (DEST / "SHA256SUMS.txt").open("w", newline="\n") as sums:
         with p.open("rb") as f:
             sha = hashlib.file_digest(f, "sha256").hexdigest()
         sums.write(f"{sha}  {p.name}\n")
+

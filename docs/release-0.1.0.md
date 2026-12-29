@@ -8,7 +8,7 @@ SVG Studio is an open-source vector design, illustration, raster paint, motion a
 - **Linux x64:** .deb, .rpm or .AppImage (built on Ubuntu 22.04). AppImage may require FUSE.
 - **macOS:** select Apple Silicon (arm64) or Intel (x64) DMG.
 - **Web:** extract the ZIP and serve the directory using a local HTTP server (for example, `python3 -m http.server 8000`); open localhost:8000. Do not open index.html via file://.
-- When published through [GitHub Releases](https://github.com/KBRDevUz/svg-studio/releases), verify packages with SHA256SUMS.txt. The release workflow assembles the matching source archive and GPL-3.0-only license.
+- When published through [GitHub Releases](https://github.com/KBRDevUz/svg-studio/releases), verify packages with SHA256SUMS.txt. The release workflow assembles the matching source archive, GPL-3.0-only license and RELEASE-PROVENANCE.json (exact source commit, tested commit and CI run IDs).
 
 ## Highlights
 
@@ -29,3 +29,10 @@ SVG Studio is an open-source vector design, illustration, raster paint, motion a
 This is a **pre-release**, not a stable production certification. Desktop builds are not developer-signed/notarized for public distribution; operating-system trust warnings may occur. Do not bypass security policies. Native-device GPU-driver testing, full native Sketch interoperability, exact typography, CMYK/LUT profiles and physically exact paint simulation remain in development. Video is silent/opaque and bounded; WebM needs VP9/VP8 and MP4 needs actual H.264 support. Windows/macOS WebView codec and interactive installation QA, Lottie, editable animated import and audio tracks remain open. Keep backups of artwork. Third-party AI and MCP services require their own configuration and may have costs.
 
 See [README](../README.md), [UI and installers](custom-ui.md), [motion workflow](motion-workflow.md), [compatibility](compatibility.md), [roadmap](roadmap.md) and [commit-specific CI](https://github.com/KBRDevUz/svg-studio/actions) for details. The release workflow must verify exact artifacts and authorization before publication.
+
+
+## Maintainer publication checks
+
+Release automation either rebuilds the complete platform matrix or reuses a successful CI run only when the tested commit is an ancestor and all differences are restricted to release machinery and release notes. Every expected job and artifact must succeed; reused archives are verified against GitHub-reported SHA-256 digests. The assembler excludes helper AppImages, rejects missing, duplicate and empty bundles, and writes a source archive and checksums. Automated tests cover these cases. The complete verified set is preserved as the `svg-studio-v0.1.0-release-assets` Actions artifact before publication. A draft release is published only after its uploaded bytes are downloaded and checked again.
+
+If GitHub denies release creation (for example, HTTP 403), do not treat a successful package build as a published release. A repository maintainer with legitimate release permissions can review the verified Actions artifact and publish the authorized tag using the exact source commit from its provenance, after checking the supplied checksums and ensuring no conflicting tag/release exists. Do not use older artifacts or disable access controls.

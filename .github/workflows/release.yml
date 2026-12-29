@@ -9,9 +9,15 @@ on:
         description: 'Enter v0.1.0 to authorize this pre-release'
         required: true
         type: string
+      verified_ci_run:
+        description: 'Optional successful SVG Studio CI run ID (identical application source only)'
+        required: false
+        type: string
 
 permissions:
   contents: read
+  actions: read
+  checks: read
 
 concurrency:
   group: svg-studio-release-v0.1.0
@@ -25,6 +31,8 @@ jobs:
        (github.event_name == 'workflow_dispatch' && inputs.confirmation == 'v0.1.0'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      reuse_run: ${{ steps.candidate.outputs.reuse_run }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,40 +41,111 @@ jobs:
         with:
           node-version: '22'
       - name: Check version and release tag
+        id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
+          # The explicitly authorized push reuses the current PR CI after all
+          # jobs pass. A manual dispatch can select a run or perform fresh QA.
+          REUSE_RUN: ${{ github.event_name == 'push' && '52520434893' || inputs.verified_ci_run }}
         run: |
+          set -euo pipefail
           node -e 'const fs=require("fs"); const v="0.1.0"; const p=require("./package.json"); const lock=require("./package-lock.json"); const t=require("./apps/desktop/src-tauri/tauri.conf.json"); if(p.version!==v || lock.version!==v || lock.packages[""].version!==v || t.version!==v || !fs.readFileSync("Cargo.toml","utf8").includes("version = \""+v+"\"")) process.exit(1)'
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.1.0" >/dev/null 2>&1; then
-            echo "Release already exists; refusing to overwrite."
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.1.0" > release-check.json 2> release-check.err; then
+            echo "::error::Release already exists; refusing to overwrite."
+            exit 1
+          elif ! grep -q '(HTTP 404)\|HTTP 404' release-check.err; then
+            cat release-check.err
             exit 1
           fi
-          # Refuse a conflicting tag even if no release exists for it.
           if git ls-remote --exit-code --tags origin refs/tags/v0.1.0; then
-            echo "Tag already exists; refusing to overwrite."
+            echo "::error::Tag already exists; refusing to overwrite."
             exit 1
           else
             status=$?
             test "$status" = 2
           fi
+          if [[ -n "$REUSE_RUN" && ! "$REUSE_RUN" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid verified CI run ID."
+            exit 1
+          fi
+          printf 'reuse_run=%s\n' "$REUSE_RUN" >> "$GITHUB_OUTPUT"
   qa:
     needs: authorize
+    if: needs.authorize.outputs.reuse_run == ''
     uses: ./.github/workflows/ci.yml
-  publish:
+
+  assemble:
     needs: [authorize, qa]
+    if: >-
+      always() && needs.authorize.result == 'success' &&
+      ((needs.authorize.outputs.reuse_run == '' && needs.qa.result == 'success') ||
+       (needs.authorize.outputs.reuse_run != '' && needs.qa.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release scripts
+        run: python3 scripts/test-release.py
+      - name: Download packages from fresh QA
+        if: needs.authorize.outputs.reuse_run == ''
+        uses: actions/download-artifact@v4
+        with:
+          path: release-input
+      - name: Verify complete prior CI and download exact artifact digests
+        if: needs.authorize.outputs.reuse_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ needs.authorize.outputs.reuse_run }}
+        run: |
+          set -euo pipefail
+          # Wait for a retried job rather than publishing an incomplete matrix.
+          gh run watch "$CI_RUN" --repo "$GITHUB_REPOSITORY" --exit-status --interval 15
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" > run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN/jobs?per_page=100&filter=latest" > jobs.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN/artifacts?per_page=100" > artifacts.json
+          python3 scripts/verify-release-ci.py "$CI_RUN" run.json jobs.json artifacts.json > artifact-digests.tsv
+          mkdir -p release-input
+          while IFS=$'\t' read -r name id digest; do
+            curl --fail --silent --show-error --location --retry 3 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$name.zip"
+            printf '%s  %s\n' "$digest" "$name.zip" | sha256sum --check -
+            mkdir "release-input/$name"
+            unzip -q "$name.zip" -d "release-input/$name"
+          done < artifact-digests.tsv
+          printf 'TESTED_RUN=%s\nTESTED_COMMIT=%s\n' "$CI_RUN" "$(jq -r .head_sha run.json)" >> "$GITHUB_ENV"
+      - name: Assemble verified packages, source archive and checksums
+        run: |
+          python3 scripts/assemble-release.py release-input release-assets
+          (cd release-assets && sha256sum --strict --check SHA256SUMS.txt)
+      - name: Preserve complete release assets even if publication is denied
+        uses: actions/upload-artifact@v4
+        with:
+          name: svg-studio-v0.1.0-release-assets
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+  publish:
+    needs: [authorize, assemble]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          path: release-input
-      - name: Assemble expected packages and checksums
-        run: python3 scripts/assemble-release.py release-input release-assets
+          name: svg-studio-v0.1.0-release-assets
+          path: release-assets
       - name: Create and verify pre-release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,10 +153,15 @@ jobs:
           set -euo pipefail
           sha=$(git rev-parse HEAD)
           test "$sha" = "$GITHUB_SHA"
+          test "$(jq -r .sourceCommit release-assets/RELEASE-PROVENANCE.json)" = "$sha"
+          (cd release-assets && sha256sum --strict --check SHA256SUMS.txt)
           main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          test "$main" = "$sha" || { echo "main changed during QA; refusing to publish a stale candidate"; exit 1; }
-          # Use a draft so no partially-uploaded release is publicly visible.
-          gh release create v0.1.0 --target "$sha" --title "SVG Studio v0.1.0" --notes-file docs/release-0.1.0.md --prerelease --draft release-assets/*
+          test "$main" = "$sha" || { echo "::error::main changed during QA; refusing a stale release."; exit 1; }
+          # A draft prevents public access to partially uploaded assets.
+          if ! gh release create v0.1.0 --target "$sha" --title "SVG Studio v0.1.0" --notes-file docs/release-0.1.0.md --prerelease --draft release-assets/*; then
+            echo "::error::Release creation failed. Verified assets are preserved in the assemble job. Check repository release permissions or existing drafts; do not bypass access controls."
+            exit 1
+          fi
           gh release view v0.1.0 --json assets,isDraft,isPrerelease,targetCommitish > release.json
           python3 - <<'PY'
           import json, os, pathlib
@@ -87,5 +171,9 @@ jobs:
           actual={p["name"]:p["size"] for p in r["assets"]}
           assert expected == actual, (expected,actual)
           PY
+          mkdir uploaded
+          gh release download v0.1.0 --dir uploaded
+          (cd uploaded && sha256sum --strict --check ../release-assets/SHA256SUMS.txt)
           gh release edit v0.1.0 --draft=false --prerelease
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.1.0" --jq .object.sha)" = "$sha"
           gh release view v0.1.0 --json url,isDraft,isPrerelease,assets
