@@ -87,7 +87,50 @@ test("imported fonts validate, persist and embed only with explicit opt-in", asy
     return readFile((await (await pending).path())!, "utf8");
   };
   expect(await saveSvg()).not.toContain("@font-face");
-  await page.getByLabel("Embed in SVG exports if license permits").check();
+  // Hold the IndexedDB completion callback to reproduce the slow-storage race
+  // deterministically, without sleeping or modifying the actual stored record.
+  await page.evaluate(() => {
+    const original = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      const request = original.call(this, value, key);
+      if (this.name === "fonts" && value?.embed === true) {
+        const tx = this.transaction;
+        Object.defineProperty(tx, "oncomplete", {
+          configurable: true,
+          set(handler: IDBTransaction["oncomplete"]) {
+            tx.addEventListener(
+              "complete",
+              (event) => {
+                const release = () => handler?.call(tx, event);
+                Object.defineProperty(window, "__finishFontSave", {
+                  configurable: true,
+                  value: release,
+                });
+              },
+              { once: true },
+            );
+          },
+        });
+      }
+      return request;
+    };
+  });
+  const embed = page.getByLabel("Embed in SVG exports if license permits");
+  await embed.check();
+  await expect(embed).toBeChecked();
+  await expect(embed).toBeDisabled();
+  // Grant remains inactive until the storage completion is acknowledged.
+  expect(await saveSvg()).not.toContain("@font-face");
+  await page.waitForFunction(
+    () =>
+      typeof (window as Window & { __finishFontSave?: () => void })
+        .__finishFontSave === "function",
+  );
+  await page.evaluate(() =>
+    (window as Window & { __finishFontSave?: () => void }).__finishFontSave?.(),
+  );
+  await expect(embed).toBeEnabled();
+  await expect(embed).toBeChecked();
   await expect.poll(async () => await saveSvg()).toContain("@font-face");
   await expect(page.getByText("Recovery saved", { exact: true })).toBeVisible();
   await page.reload();
@@ -104,4 +147,11 @@ test("imported fonts validate, persist and embed only with explicit opt-in", asy
       family,
     ),
   ).toBe(true);
+  await embed.uncheck();
+  await expect(embed).not.toBeChecked();
+  expect(await saveSvg()).not.toContain("@font-face");
+  await expect(embed).toBeEnabled();
+  await page.reload();
+  await page.locator(".layer-name").filter({ hasText: "demo" }).click();
+  await expect(embed).not.toBeChecked();
 });

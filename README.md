@@ -6,9 +6,9 @@
 
 SVG Studio brings editable vector artwork, procedural brushes, color exploration, keyframe motion, design-file import, AI-assisted edits and extensible workflows into one cross-platform application. It is maintained in the [KBRDevUz/svg-studio](https://github.com/KBRDevUz/svg-studio) repository and uses a shared TypeScript/React workspace with a Rust core and Tauri 2 desktop shell.
 
-[O‘zbekcha](README.uz.md) · [Architecture](docs/architecture.md) · [Compatibility](docs/compatibility.md) · [AI, MCP & plugins](docs/automation.md) · [Roadmap](docs/roadmap.md) · [GNU GPL v3](LICENSE)
+[O‘zbekcha](README.uz.md) · [Architecture](docs/architecture.md) · [Compatibility](docs/compatibility.md) · [AI, MCP & plugins](docs/automation.md) · [Studio UI, fonts & installers](docs/custom-ui.md) · [Motion workflow](docs/motion-workflow.md) · [Roadmap](docs/roadmap.md) · [GNU GPL v3](LICENSE)
 
-> **Development status:** 0.1.0 first public preview candidate. Download only published, QA-gated packages from [GitHub Releases](https://github.com/KBRDevUz/svg-studio/releases). Native GPU drivers, external providers, and full professional-format interoperability still require further QA.
+> **Development status:** 0.1.0 first public preview candidate; no stable or public preview release has been published as of 2026-12-29. Download only published, QA-gated packages from [GitHub Releases](https://github.com/KBRDevUz/svg-studio/releases). Native GPU drivers, external providers, and full professional-format interoperability still require further QA.
 
 ## Who it is for
 
@@ -21,8 +21,8 @@ Illustrators, graphic and icon designers, UI designers, motion designers, develo
 | Vector design       | Rectangles, rounded rectangles, ellipses, circles, lines, polygons, stars, triangles, spirals, arcs, rings, text, pencil and cubic Bézier pen. Node/handle editing, convert primitives to nodes, insert, remove, corner, smooth, reverse, split, join and simplify supported paths.                                                                                                                                                                                                                                                                            |
 | Geometry            | Adaptive Bézier subdivision, SVG path normalization (including elliptical arcs), native Rust flattening and metrics, union/subtraction/intersection/XOR, compound paths, rotated/flipped geometry and alignment/distribution. Curved booleans and outline clips remain polygonal approximations. Outline clipping supports selected layers and release.                                                                                                                                                                                                        |
 | Document            | Multiple named pages and artboards, editable object stacks, nested group paths, search, visibility, locks, reorder, duplicate, undo/redo, local recovery and portable versioned project files.                                                                                                                                                                                                                                                                                                                                                                 |
-| Appearance          | Solid fills, independent fill/stroke opacity, gradients with editable alpha and geometry, caps/joins/dashes, shadows, blur, blend modes, flipping, font family/weight/italic/alignment/spacing and decorations, and editable color/size ranges in rich text.                                                                                                                                                                                                                                                                                                   |
-| Brush Studio        | 48 procedural vector presets; size, opacity, spacing, aspect, rotation, scatter, jitter, density, taper, pressure, smoothing and grain controls; pressure/tilt capture where hardware exposes them; custom preset save/import/export and stroke regeneration.                                                                                                                                                                                                                                                                                                  |
+| Appearance          | Solid fills, independent fill/stroke opacity, gradients with editable alpha and geometry, caps/joins/dashes, shadows, blur, blend modes, flipping, font family/weight/italic/alignment/spacing and decorations, and editable color/size ranges in rich text, custom local font library (TTF/OTF/WOFF/WOFF2).                                                                                                                                                                                                                                                                                                   |
+| Brush Studio        | 48 procedural vector presets with live preview cards, pressure test surface and category/search; size, opacity, spacing, aspect, rotation, scatter, jitter, density, taper, pressure, smoothing and grain controls; pressure/tilt capture where hardware exposes them; custom preset save/import/export and stroke regeneration.                                                                                                                                                                                                                                                                                                  |
 | Raster Paint Studio | Actual RGBA8 pixels, 45 pixel tools, up to 12 editable raster layers, 12 blend modes, opacity, visibility, lock, reorder, duplicate, merge, per-layer imports, selection masks and chronological tile undo/redo. Seven material-aware paint tools model wetness, pigment thickness, viscosity, paper absorption/granulation, gravity-driven flow, diffusion and evaporation. Working surfaces up to 1536 × 1536; memory and encoded budgets apply.                                                                                                             |
 | Color Studio        | HEX, RGB, HSL, HSV, HWB, Lab, LCH, OKLab, OKLCH and approximate CMYK conversion; color harmony, shades/tints, mixing, contrast, saved palettes, color sampling, fill and batch replacement; embedded-raster palette extraction.                                                                                                                                                                                                                                                                                                                                |
 | Animation           | Frame-snapped timeline, draggable keyframes, playback speed and persistent In/Out work area, Auto-key inspector, per-layer numeric channels, interactive cubic easing graph with bounded overshoot and step curves, track/board retiming and reversal, animation-preserving duplication, marker controls; animated SVG, GIF, WebM/MP4 and PNG frame ZIP with timing manifest, full or selected range.                                                                                                                                                                                                                                                                                                                            |
@@ -32,7 +32,7 @@ Illustrators, graphic and icon designers, UI designers, motion designers, develo
 | AI Studio           | 15 provider presets across 5 API protocols, model discovery, configurable endpoint/model, streaming/stop, 34 prompt templates, structured edit proposals with explicit review, rejection and undo.                                                                                                                                                                                                                                                                                                                                                             |
 | MCP                 | Streamable HTTP client, initialization, tool/resource/prompt discovery, calls and audit; Rust stdio snapshot server with read-only discovery and structured proposals.                                                                                                                                                                                                                                                                                                                                                                                         |
 | Plugin Studio       | Local .svgplugin ZIP installation, manifest/API checks, session enablement, bounded isolated WASM worker, explicit approval, JSON proposals and uninstall.                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Workspace           | Graphite/crimson and light themes, Design/Motion/Paint layouts, project hub, local recent snapshots, command palette, local assets/style tokens, configurable panels, pan/zoom/grid/snapping, SVG, Canvas2D, WebGL2 and WebGPU viewports. GLSL and WGSL render supported vector geometry directly on GPU; WebGL2 and WebGPU also cache native bitmap textures. Complex layers use ordered raster composition and automatic fallback. Spatial culling and hit testing; SVG remains the default. Shared desktop/web UI, offline PWA shell and supplied app logo. |
+| Workspace           | Original graphite/crimson and light themes, custom accessible form controls, dropdowns, color pickers and dialogs, desktop window chrome, Design/Motion/Paint layouts, project hub, local recent snapshots, command palette, local assets/style tokens, configurable panels, pan/zoom/grid/snapping, SVG, Canvas2D, WebGL2 and WebGPU viewports. GLSL and WGSL render supported vector geometry directly on GPU; WebGL2 and WebGPU also cache native bitmap textures. Complex layers use ordered raster composition and automatic fallback. Spatial culling and hit testing; SVG remains the default. Shared desktop/web UI, offline PWA shell and supplied app logo. |
 
 See [compatibility and known limitations](docs/compatibility.md) before relying on an interoperability or export workflow.
 
@@ -89,14 +89,14 @@ npm run build
 npm run desktop:build
 ```
 
-Desktop bundles normally appear in `target/release/bundle/` for the host platform. GitHub Actions has a manual/reusable SVG Studio CI workflow for web, Rust, Windows x64, Linux x64, macOS Apple Silicon and Intel. The explicit release workflow publishes a pre-release only after all QA and packaging jobs succeed and every expected package is verified. Download binary packages and SHA256 checksums from [GitHub Releases](https://github.com/KBRDevUz/svg-studio/releases). The desktop packages are not developer-signed or notarized; mobile release is not claimed.
+Desktop bundles normally appear in `target/release/bundle/` for the host platform. GitHub Actions has a pull-request, manual and reusable SVG Studio CI workflow for web, Rust, Windows x64, Linux x64, macOS Apple Silicon and Intel. The explicit release workflow publishes a pre-release only after all QA and packaging jobs succeed and every expected package is verified. Download binary packages and SHA256 checksums from [GitHub Releases](https://github.com/KBRDevUz/svg-studio/releases). Windows NSIS includes branded setup / generated uninstaller pages and optional shortcut, launch and local-data removal choices; MSI is branded while preserving Windows Installer behavior. See [Windows packaging](docs/custom-ui.md). The desktop packages are not developer-signed or notarized; mobile release is not claimed.
 
 ## Core workflows
 
 1. **Create:** Draw shapes or paths; convert supported primitives into editable nodes; use Brush Studio for procedural strokes.
 2. **Organize:** Add artboards, search/group/lock layers, align or distribute your selections, or use boolean operations on closed filled geometry.
 3. **Style:** Adjust fill/stroke/gradient; explore color representations and palettes.
-4. **Animate:** Select a layer, add a property keyframe at the playhead, adjust its values/easing, preview and export supported animation.
+4. **Animate:** Select a layer, create keyframes, drag/step the playhead and use Auto-key, the Curve editor or Retime. Set In/Out for a saved range. Export animated SVG/GIF, PNG sequence with timing JSON or WebM/MP4 when the runtime exposes the required encoder. [Motion workflow](docs/motion-workflow.md).
 5. **Import:** Open a native project, SVG, image or supported Sketch file. Review the import report rather than assuming complete fidelity.
 6. **Automate:** Configure a provider or explicit MCP endpoint. Review model/plugin proposals before changing the current document.
 7. **Save:** Download a native editable copy and export deliverable art separately. Local recovery is not a replacement for backups.
@@ -120,7 +120,7 @@ Desktop bundles normally appear in `target/release/bundle/` for the host platfor
 
 ## Native project and privacy
 
-The versioned .svgstudio format stores artboards, page positions, outline clips, alpha masks, rich text ranges, text paths, style associations, geometry, groups, appearance, embedded raster data and editable paint stacks with material maps, brush stroke parameters, live component definitions/variants, linked instance overrides, responsive constraints animation tracks and an optional timeline work area as an editable document. It does not store service tokens. The editor uses local recovery, with IndexedDB fallback if localStorage quota is exceeded; keep exported backup copies. SVG import is deliberately restricted and rejects active or unsupported content. Sketch ZIP processing has limits and reports unsupported layers. No cloud synchronization infrastructure, account requirement, automatic AI uploads, or marketplace is implemented.
+The versioned .svgstudio format stores artboards, page positions, outline clips, alpha masks, rich text ranges, text paths, style associations, geometry, groups, appearance, embedded raster data and editable paint stacks with material maps, brush stroke parameters, live component definitions/variants, linked instance overrides, responsive constraints, animation tracks and an optional timeline work area as an editable document. It does not store service tokens or the bytes of imported local fonts; reimport those fonts on another machine. Font embedding in SVG requires explicit consent, and local font rasterization is independent of redistribution consent. The editor uses local recovery, with IndexedDB fallback if localStorage quota is exceeded; keep exported backup copies. SVG import is deliberately restricted and rejects active or unsupported content. Sketch ZIP processing has limits and reports unsupported layers. No cloud synchronization infrastructure, account requirement, automatic AI uploads, or marketplace is implemented.
 
 AI and MCP are optional network features. Provider credentials are session-only; requests are sent to the endpoint you explicitly configure. HTTPS or explicit loopback HTTP is required. Browser/WebView CORS and local model configuration can affect connectivity. Review the displayed context and edits, and never put sensitive data in prompts or endpoint URLs. The app does not yet provide an OS credential vault.
 
@@ -136,20 +136,37 @@ crates/mcp-core/           Rust stdio MCP snapshot server
 plugins/example-rectangle/ Example WASM plugin source and manifest
 tests/                     Playwright browser workflows
 docs/                      Architecture, formats, automation and roadmap
-.github/workflows/         Manually dispatched platform CI
+.github/workflows/         PR, manual and reusable CI; authorized release workflows
 ```
 
 ## Development checks
 
 ```sh
+node scripts/check-path-casing.mjs
 npm run check
 npm test
-npx playwright install chromium
-npm run test:e2e
+npm run build
+npx playwright install --with-deps chromium
+npm run test:e2e -- --workers=2
+node scripts/smoke-production.mjs
 cargo test --locked -p svgstudio-document-model -p svgstudio-mcp -p svgstudio-geometry
 ```
 
-Development checks are distinct from release/package builds. Add regression tests for model changes, geometry, import validation, undo/redo, export and security. Do not commit credentials, generated bundles or private user projects. See the [contribution guide](CONTRIBUTING.md).
+The CI matrix builds Windows NSIS/MSI, Linux DEB/RPM/AppImage and macOS arm64/x64 DMG separately. Windows CI exercises silent NSIS setup and uninstall; it does not certify the interactive installer or desktop video encoding. [Actions](https://github.com/KBRDevUz/svg-studio/actions) is the source for commit-specific results. Development checks are distinct from release/package builds. Add regression tests for model changes, geometry, import validation, undo/redo, export and security. Do not commit credentials, generated bundles or private user projects. See the [contribution guide](CONTRIBUTING.md).
+
+## Documentation index
+
+| Guide | Purpose |
+| --- | --- |
+| [O‘zbekcha](README.uz.md) | Uzbek overview and practical workflows |
+| [Architecture](docs/architecture.md) | Document, rendering, font, motion, storage and platform boundaries |
+| [Studio UI, local fonts and Windows](docs/custom-ui.md) | Custom controls, brushes, colors and installer behavior |
+| [Motion workflow](docs/motion-workflow.md) | Keyframes, calculations, work areas and all animation exports |
+| [Compatibility](docs/compatibility.md) | Format matrix, numerical limits and runtime constraints |
+| [Automation](docs/automation.md) | Provider adapters, MCP and plugin permissions |
+| [Roadmap](docs/roadmap.md) | Current implementation versus remaining scope |
+| [Preview release notes](docs/release-0.1.0.md) | Planned 0.1.0 candidate highlights and packages |
+| [Contributing](CONTRIBUTING.md) / [Security](SECURITY.md) | Engineering, QA and vulnerability reporting |
 
 ## License
 
@@ -160,4 +177,3 @@ SVG Studio source is licensed under the **GNU General Public License, version 3 
 ## Contributing and support
 
 Report reproducible issues in [GitHub Issues](https://github.com/KBRDevUz/svg-studio/issues). Include platform, version/commit, steps, expected/actual result and a non-confidential minimal sample. Read the [roadmap](docs/roadmap.md) before adding a new feature, and the [security policy](SECURITY.md) for vulnerabilities.
-

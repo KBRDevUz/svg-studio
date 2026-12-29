@@ -21,6 +21,9 @@ const installed = new Map<
   string,
   { record: StudioFont; face: FontFace; uri: string }
 >();
+// New consent is not effective until storage confirms the write. Revocation
+// blocks new SVG embedding immediately, including while the write is pending.
+const pendingRevocations = new Set<string>();
 let opening: Promise<IDBDatabase> | undefined;
 let ready: Promise<void> | undefined;
 const listeners = new Set<() => void>();
@@ -147,9 +150,14 @@ export async function setFontEmbedding(id: string, embed: boolean) {
   const item = installed.get(id);
   if (!item) return;
   const record = { ...item.record, embed };
-  await transact("readwrite", (s) => s.put(record));
-  installed.set(id, { ...item, record });
-  publish();
+  if (!embed) pendingRevocations.add(id);
+  try {
+    await transact("readwrite", (s) => s.put(record));
+    installed.set(id, { ...item, record });
+    publish();
+  } finally {
+    pendingRevocations.delete(id);
+  }
 }
 export async function removeFont(id: string) {
   const item = installed.get(id);
@@ -164,7 +172,10 @@ export async function removeFont(id: string) {
 export function fontCss(families: Set<string>, localRaster = false) {
   return [...installed.values()]
     .filter(
-      (v) => families.has(v.record.family) && (localRaster || v.record.embed),
+      (v) =>
+        families.has(v.record.family) &&
+        (localRaster ||
+          (v.record.embed && !pendingRevocations.has(v.record.id))),
     )
     .map(
       (v) =>

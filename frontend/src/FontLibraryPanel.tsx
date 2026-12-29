@@ -36,6 +36,12 @@ export function FontLibrary({
   );
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
+  // Show the user's choice synchronously while IndexedDB commits. React otherwise
+  // restores the controlled checkbox to the stale stored value after the click.
+  const [pendingEmbedding, setPendingEmbedding] = useState<{
+    id: string;
+    checked: boolean;
+  } | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const local = fonts.find((f) => f.family === family);
   const known = [...system, ...fonts.map((f) => f.family)].includes(family);
@@ -145,11 +151,23 @@ export function FontLibrary({
         <label className="check-row">
           <input
             type="checkbox"
-            checked={local.embed}
+            checked={
+              pendingEmbedding?.id === local.id
+                ? pendingEmbedding.checked
+                : local.embed
+            }
             disabled={busy}
             onChange={(e) => {
               const checked = e.target.checked;
-              void action(() => setFontEmbedding(local.id, checked));
+              setPendingEmbedding({ id: local.id, checked });
+              void action(async () => {
+                try {
+                  // Grant waits for storage; revocation blocks embedding immediately.
+                  await setFontEmbedding(local.id, checked);
+                } finally {
+                  setPendingEmbedding(null);
+                }
+              });
             }}
           />{" "}
           Embed in SVG exports if license permits
