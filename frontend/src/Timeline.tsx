@@ -50,6 +50,7 @@ type Props = {
   editKey: (t: Track, old: number, key: Keyframe) => void;
   setMarkers: (m: NonNullable<Document["markers"]>) => void;
   replaceTracks: (old: Track[], next: Track[]) => void;
+  setWorkArea: (range: Document["workArea"]) => void;
 };
 export function Timeline({
   doc,
@@ -70,6 +71,7 @@ export function Timeline({
   editKey,
   setMarkers,
   replaceTracks,
+  setWorkArea,
 }: Props) {
   const [zoom, setZoom] = useState(1),
     [chosen, setChosen] = useState<{
@@ -96,12 +98,11 @@ export function Timeline({
   useEffect(() => {
     setChosen(null);
     setFocusTrack(null);
-    setRange(null);
     setCurveOpen(false);
     setRetimeOpen(false);
   }, [doc.id, doc.activeBoard]);
 
-  const [range, setRange] = useState<[number, number] | null>(null);
+  const range = doc.workArea;
   const start = range ? clamp(range[0], 0, doc.duration) : 0;
   const end = range ? clamp(range[1], start, doc.duration) : doc.duration;
   const rangeStart = end > start ? start : 0,
@@ -135,7 +136,10 @@ export function Timeline({
       }
       const shown = Math.max(
         rangeStart,
-        Math.min(rangeEnd, Math.floor(t * doc.fps + 1e-8) / doc.fps),
+        Math.min(
+          rangeEnd,
+          rangeStart + Math.floor((t - rangeStart) * doc.fps + 1e-8) / doc.fps,
+        ),
       );
       if (shown !== lastShown) {
         setTime(shown);
@@ -264,6 +268,11 @@ export function Timeline({
         <span className="time-readout">
           {time.toFixed(3)}s · {Math.round(time * doc.fps)}f
         </span>
+        {range && (
+          <span className="work-area-readout" title="Saved work area">
+            {rangeStart.toFixed(3)}–{rangeEnd.toFixed(3)}s
+          </span>
+        )}
         <button
           title="Previous keyframe"
           aria-label="Previous keyframe"
@@ -306,14 +315,22 @@ export function Timeline({
         <button
           title="Set work area start"
           aria-label="Set work area start"
-          onClick={() => setRange([time, Math.max(time, rangeEnd)])}
+          disabled={time >= doc.duration}
+          onClick={() => {
+            setPlaying(false);
+            setWorkArea([time, time < rangeEnd ? rangeEnd : doc.duration]);
+          }}
         >
           In
         </button>
         <button
           title="Set work area end"
           aria-label="Set work area end"
-          onClick={() => setRange([Math.min(time, rangeStart), time])}
+          disabled={time <= 0}
+          onClick={() => {
+            setPlaying(false);
+            setWorkArea([time > rangeStart ? rangeStart : 0, time]);
+          }}
         >
           Out
         </button>
@@ -321,7 +338,10 @@ export function Timeline({
           title="Reset work area"
           aria-label="Reset work area"
           disabled={!range}
-          onClick={() => setRange(null)}
+          onClick={() => {
+            setPlaying(false);
+            setWorkArea(undefined);
+          }}
         >
           Reset
         </button>

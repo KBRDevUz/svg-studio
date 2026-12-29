@@ -2638,3 +2638,117 @@ button svg {
   margin: 2px 0;
   line-height: 1.4;
 }
+
+/* Video export workspace — native modal with Studio controls and live capability checks. */
+.video-export-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.video-export-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.video-export-form label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.video-export-form input,
+.video-export-form .studio-select {
+  width: 100%;
+  min-width: 0;
+}
+.video-export-form .studio-color {
+  width: 100%;
+  min-height: 32px;
+}
+.video-size-fields {
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  min-width: 0;
+}
+.video-size-fields label {
+  flex: 1;
+}
+.video-export-dialog.studio-confirm .video-size-fields button {
+  min-width: 30px;
+  width: 30px;
+  min-height: 30px;
+  flex: none;
+  padding: 4px;
+}
+.video-size-fields button.active {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.video-export-note {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+  align-self: center;
+}
+.video-cap {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.video-cap.ready {
+  color: var(--text);
+  border-color: #479b6c;
+}
+.video-cap.error {
+  color: #eb776e;
+  border-color: #a84e46;
+}
+.video-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.video-progress > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.video-progress progress {
+  width: 100%;
+  height: 9px;
+  border-radius: 6px;
+  overflow: hidden;
+  accent-color: var(--accent);
+}
+.work-area-readout {
+  color: var(--accent);
+  font-size: 10px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 520px) {
+  .video-export-form {
+    grid-template-columns: 1fr;
+  }
+  .video-export-dialog .motion-curve-stats {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.menu-caption {
+  padding: 6px 10px 3px;
+  font-size: 10px;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  margin-top: 3px;
+}

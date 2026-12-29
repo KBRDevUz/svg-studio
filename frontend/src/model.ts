@@ -265,6 +265,7 @@ export type Document = {
   fps: number;
   tracks: Track[];
   markers?: { id: string; time: number; label: string }[];
+  workArea?: [number, number];
   components?: ComponentDefinition[];
 };
 export const uid = () =>
@@ -853,6 +854,16 @@ export function parseDocument(raw: string): Document {
       ))
   )
     throw Error("Invalid timeline markers");
+  if (
+    d.workArea !== undefined &&
+    (!Array.isArray(d.workArea) ||
+      d.workArea.length !== 2 ||
+      !d.workArea.every(num) ||
+      d.workArea[0] < 0 ||
+      d.workArea[1] <= d.workArea[0] ||
+      d.workArea[1] > Number(d.duration))
+  )
+    throw Error("Invalid timeline work area");
   const definitions = new Map<string, Map<string, Set<string>>>();
   if (d.components !== undefined) {
     if (!Array.isArray(d.components) || d.components.length > 128)

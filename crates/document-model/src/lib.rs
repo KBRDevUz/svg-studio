@@ -16,6 +16,8 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markers: Option<Vec<Marker>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_area: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub components: Option<Vec<ComponentDefinition>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -631,6 +633,11 @@ impl Document {
         {
             return Err("Unsupported document schema".into());
         }
+        if self.work_area.is_some_and(|[start, end]| {
+            !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start || end > self.duration
+        }) {
+            return Err("Invalid timeline work area".into());
+        }
         let mut definitions = std::collections::HashMap::new();
         let mut total = 0;
         if let Some(components) = &self.components {
@@ -681,6 +688,7 @@ impl Document {
                         fps: 30.,
                         tracks: vec![],
                         markers: None,
+                        work_area: None,
                         components: None,
                     };
                     master.validate()?;
@@ -1161,6 +1169,16 @@ mod tests {
         let d = Document::from_json(source).unwrap();
         assert_eq!(d, Document::from_json(&d.to_json().unwrap()).unwrap());
         assert!(Document::from_json(&source.replace("\"version\":1", "\"version\":2")).is_err());
+    }
+    #[test]
+    fn timeline_work_area_round_trip_and_bounds() {
+        let source = r#"{"version":1,"id":"doc","name":"Fixture","boards":[{"id":"art","name":"Artboard","width":800,"height":600,"objects":[]}],"activeBoard":"art","duration":5,"fps":30,"tracks":[],"workArea":[0.125,2.5]}"#;
+        let d = Document::from_json(source).unwrap();
+        assert_eq!(d.work_area, Some([0.125, 2.5]));
+        assert_eq!(d, Document::from_json(&d.to_json().unwrap()).unwrap());
+        for invalid in ["[4,2.5]", "[-1,2.5]", "[0,6]", "[1,1]", "[1]"] {
+            assert!(Document::from_json(&source.replace("[0.125,2.5]", invalid)).is_err());
+        }
     }
     #[test]
     fn live_component_round_trip() {

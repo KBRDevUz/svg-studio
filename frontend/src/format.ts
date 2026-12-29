@@ -308,6 +308,7 @@ export function download(name: string, blob: Blob) {
 export async function rasterizeCanvas(
   d: Document,
   reuse?: HTMLCanvasElement,
+  options?: { width: number; height: number; matte?: string },
 ): Promise<HTMLCanvasElement> {
   const b = activeBoard(d);
   if (b.width * b.height > 64_000_000)
@@ -320,13 +321,25 @@ export async function rasterizeCanvas(
     i.src = url;
     await i.decode();
     const canvas = reuse ?? document.createElement("canvas");
-    const width = Math.max(1, Math.round(b.width)),
-      height = Math.max(1, Math.round(b.height));
+    const width = options?.width ?? Math.max(1, Math.round(b.width)),
+      height = options?.height ?? Math.max(1, Math.round(b.height));
+    if (
+      !Number.isInteger(width) ||
+      !Number.isInteger(height) ||
+      width < 1 ||
+      height < 1 ||
+      width * height > 64_000_000
+    )
+      throw Error("Invalid raster output dimensions");
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
     const ctx = canvas.getContext("2d", { willReadFrequently: !!reuse });
     if (!ctx) throw Error("Canvas rasterizer unavailable");
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (options?.matte) {
+      ctx.fillStyle = options.matte;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
     ctx.drawImage(i, 0, 0, canvas.width, canvas.height);
     return canvas;
   } finally {

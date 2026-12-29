@@ -121,6 +121,24 @@ describe("Animation", () => {
     expect(out.markup).toContain("linear 1 forwards");
     expect(out.warnings).toHaveLength(0);
   });
+  it("rebases a saved range while sampling source-time values and validates range bounds", () => {
+    const s = shape("rect", 0, 0, 20, 20);
+    let d = { ...replaceObjects(newDocument(), [s]), duration: 4, fps: 4 };
+    d = setKey(d, s, "x", 0);
+    d = setKey(d, { ...s, x: 100 }, "x", 4);
+    const out = animatedSvg(d, { range: [1, 3], loop: false });
+    expect(out.markup).toContain("0%{transform:matrix(1,0,0,1,25,0)");
+    expect(out.markup).toContain("100%{transform:matrix(1,0,0,1,75,0)");
+    expect(out.markup).toContain("2s linear 1 forwards");
+    expect(() => animatedSvg(d, { range: [2, 5] })).toThrow("range");
+    d = setKey(d, s, "w", 0);
+    d = setKey(d, { ...s, w: 100 }, "w", 4);
+    const geometry = animatedSvg(d, { range: [1, 3], loop: false });
+    expect(geometry.markup).toContain('width="40"');
+    expect(geometry.markup).toContain('width="80"');
+    expect(geometry.markup).toContain('dur="2s"');
+    expect(geometry.markup).toContain('data-frame="8"');
+  });
   it("exports geometry as valid discrete frame groups including exact final frame", () => {
     const s = {
       ...shape("rect", 0, 0, 20, 20),

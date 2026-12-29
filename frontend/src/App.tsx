@@ -1,3 +1,5 @@
+import { VideoExportDialog } from "./VideoExportDialog";
+import type { VideoFormat } from "./videoExport";
 import { cloneAnimationTracks, trackSpan } from "./timelineOps";
 import { WindowChrome } from "./WindowChrome";
 import { studioConfirm, studioPrompt } from "./studioDialogs";
@@ -241,6 +243,7 @@ export default function App() {
       null,
     ),
     [exporting, setExporting] = useState(false),
+    [videoDialog, setVideoDialog] = useState<VideoFormat | null>(null),
     [aiOpen, setAiOpen] = useState(false),
     [mcpOpen, setMcpOpen] = useState(false),
     [pluginsOpen, setPluginsOpen] = useState(false),
@@ -274,7 +277,8 @@ export default function App() {
     pluginsOpen ||
     !!sketchReport ||
     !!rasterPaint ||
-    componentsOpen;
+    componentsOpen ||
+    !!videoDialog;
   useEffect(() => {
     savePreferences({
       ...prefs,
@@ -557,10 +561,17 @@ export default function App() {
       setExporting(false);
     }
   }
-  async function exportAnimated() {
+  function openVideo(format: VideoFormat = "webm") {
+    if (exporting) return;
+    setPlaying(false);
+    setVideoDialog(format);
+  }
+  async function exportAnimated(work = false) {
+    const range = work ? doc.workArea : undefined;
+    if (work && !range) return;
     let out: ReturnType<typeof animatedSvg>;
     try {
-      out = animatedSvg(doc, { loop });
+      out = animatedSvg(doc, { loop, range });
     } catch (e) {
       flash(String(e));
       return;
@@ -571,12 +582,14 @@ export default function App() {
     )
       return;
     download(
-      doc.name + "-animated.svg",
+      doc.name + (work ? "-work-animated.svg" : "-animated.svg"),
       new Blob([out.markup], { type: "image/svg+xml" }),
     );
     flash("Animated SVG exported");
   }
-  async function frames(format: "png" | "gif" = "png") {
+  async function frames(format: "png" | "gif" = "png", work = false) {
+    const range = work ? doc.workArea : undefined;
+    if (work && !range) return;
     if (exporting) return;
     if (
       format === "gif" &&
@@ -592,8 +605,8 @@ export default function App() {
       flash("Rendering " + n + "/" + total);
     try {
       if (format === "gif")
-        await exportGif(doc, loop, progress, controller.signal);
-      else await exportPngSequence(doc, progress, controller.signal);
+        await exportGif(doc, loop, progress, controller.signal, range);
+      else await exportPngSequence(doc, progress, controller.signal, range);
       flash(
         format === "gif" ? "Animated GIF exported" : "PNG sequence exported",
       );
@@ -894,6 +907,10 @@ export default function App() {
     apply({
       ...doc,
       duration,
+      workArea:
+        doc.workArea && doc.workArea[0] < duration
+          ? [doc.workArea[0], Math.min(doc.workArea[1], duration)]
+          : undefined,
       markers: doc.markers?.filter((m) => m.time <= duration),
       tracks: doc.tracks
         .map((t) => ({ ...t, keys: t.keys.filter((k) => k.time <= duration) }))
@@ -1045,8 +1062,10 @@ export default function App() {
       ["Export all artboards as SVG ZIP", () => void batch("svg")],
       ["Export all artboards as PNG ZIP", () => void batch("png")],
       ["Export all artboards (SVG + PNG ZIP)", () => void batch("both")],
-      ["Export animated SVG", exportAnimated],
+      ["Export animated SVG", () => void exportAnimated()],
       ["Export animated GIF", () => void frames("gif")],
+      ["Export WebM video", () => openVideo("webm")],
+      ["Export MP4 video", () => openVideo("mp4")],
       ["Export PNG frame sequence", () => void frames()],
       [
         "Open editable example",
@@ -1276,6 +1295,17 @@ export default function App() {
       ["Preview animation", () => setPreview(!preview)],
       ["Play / pause", () => setPlaying(!playing)],
       ["Go to start", () => setTime(0)],
+      ["Video export", () => openVideo()],
+      ...(doc.workArea
+        ? ([
+            ["Export work area as SVG", () => void exportAnimated(true)],
+            [
+              "Export work area as PNG sequence",
+              () => void frames("png", true),
+            ],
+            ["Export work area as GIF", () => void frames("gif", true)],
+          ] as Array<[string, () => void]>)
+        : []),
     ],
     AI: [["AI Studio", () => setAiOpen(true)]],
     MCP: [["MCP connections", () => setMcpOpen(true)]],
@@ -1437,6 +1467,56 @@ export default function App() {
             >
               Export animated GIF
             </button>
+            <button
+              disabled={exporting}
+              onClick={() => {
+                setMenu("");
+                openVideo("webm");
+              }}
+            >
+              Export WebM video
+            </button>
+            <button
+              disabled={exporting}
+              onClick={() => {
+                setMenu("");
+                openVideo("mp4");
+              }}
+            >
+              Export MP4 video
+            </button>
+            {doc.workArea && (
+              <>
+                <div className="menu-caption">Saved work area</div>
+                <button
+                  disabled={exporting}
+                  onClick={() => {
+                    setMenu("");
+                    void exportAnimated(true);
+                  }}
+                >
+                  Export work area as SVG
+                </button>
+                <button
+                  disabled={exporting}
+                  onClick={() => {
+                    setMenu("");
+                    void frames("png", true);
+                  }}
+                >
+                  Export work area as PNG sequence
+                </button>
+                <button
+                  disabled={exporting}
+                  onClick={() => {
+                    setMenu("");
+                    void frames("gif", true);
+                  }}
+                >
+                  Export work area as GIF
+                </button>
+              </>
+            )}
             <button
               onClick={() => {
                 setMenu("");
@@ -1810,6 +1890,7 @@ export default function App() {
               apply(updateKey(doc, t.objectId, t.property, old, key))
             }
             setMarkers={(markers) => apply({ ...doc, markers })}
+            setWorkArea={(workArea) => apply({ ...doc, workArea })}
             replaceTracks={(old, next) => {
               const replacement = new Map(old.map((t, i) => [t, next[i]]));
               apply({
@@ -1916,6 +1997,13 @@ export default function App() {
           e.target.value = "";
         }}
       />
+      {videoDialog && (
+        <VideoExportDialog
+          doc={doc}
+          initialFormat={videoDialog}
+          close={() => setVideoDialog(null)}
+        />
+      )}
       {notice && (
         <div role="status" className="toast" onClick={() => setNotice("")}>
           {notice}
