@@ -1,14 +1,22 @@
 # Architecture
-The editor is offline-first. A versioned canonical JSON document stores editable artboards, objects, geometry, appearance and animation tracks; native files are not flattened SVG. Every interaction creates an undoable document revision. Browser and desktop share React interaction code; a Rust workspace owns the native model and validation, with the matching TypeScript representation for offline browser editing. Schema evolution requires cross-runtime fixtures. WASM parity is a follow-up, not yet a runtime dependency.
 
-The interactive renderer uses SVG primitives and explicit transforms, separate from hit testing and export. PNG uses an isolated canvas rasterization of generated SVG. The future renderer contract adds Canvas/WebGPU without changing the document. Coordinate transforms remain document-space, independent of viewport zoom.
+SVG Studio is an offline-first creative editor with a versioned typed document, shared React/TypeScript editing surfaces and a Rust Cargo workspace. The document model stores objects rather than a flattened SVG string. Rust currently validates native documents and serves the stdio MCP snapshot interface; the browser uses the TypeScript model. Geometry, brush generation, color, animation and file adapters currently execute in the TypeScript frontend. Full Rust/WASM engine parity is a future milestone, not yet a runtime dependency.
 
-## Extension contracts
-- File adapters implement decode(bytes) -> document + compatibility report and encode(document, options) -> bytes + report. Strictly supported SVG subset; reject unsupported geometry/transforms rather than silently flattening. Sketch will use a versioned ZIP/JSON adapter with bounded extraction and preservation of original metadata.
-- AI providers implement discoverModels, testConnection, stream(request, abort). Model output must parse into schema-validated operations, shown in a diff before explicit application. No executable model code. Browser keys session-only; desktop secure OS vault before persistence.
-- MCP sessions have capabilities: document.read, document.propose, document.write, export, external.network and filesystem. Default read-only and explicit user approval for sensitive actions; record operation and outcome in audit log. No arbitrary host command execution.
-- Plugin sandbox receives scoped read snapshots and validated proposed operations, not native memory, network, credentials or arbitrary host filesystem. Manifest includes API version and requested capabilities. WASM runtime, permission prompt and revocation must precede execution.
-- Storage adapters use schema version validation and atomic writes; browser recovery uses local storage with explicit recovery affordance. Native save dialog/atomic disk writing is planned; current UI uses file pick and download.
+## Modules and data flow
+
+- **Document:** model.ts and the native document-model crate define editable artboards, shapes, anchors, appearance, groups, brush metadata, embedded images and keyframes. A validated edit replaces a document revision, supporting undo/redo.
+- **Interaction:** App, Canvas, Inspector, LayerTree and Timeline provide editing surfaces and document-space transforms independent of zoom.
+- **Geometry:** geometry.ts and pathEditing.ts implement shape-to-node conversion, anchor editing, alignment/distribution and polygon clipping. Brush generation is deterministic for a saved seed and input samples.
+- **Appearance:** color.ts, BrushStudio and ColorStudio implement procedural strokes, color transforms and palette operations. These are separate from the document schema.
+- **Rendering:** SVG primitives and explicit transforms render interactive artwork. Export serializes a generated SVG; raster output uses isolated canvas rasterization. A future rendering backend can move heavy work to Canvas/WebGPU.
+- **Formats:** format.ts and sketch.ts decode supported data into the canonical model and report unsupported content. Images are bounded embedded data URIs.
+- **Motion:** easing.ts, model and Timeline evaluate keyframes; animationExport.ts creates bounded frame and supported CSS animation outputs.
+- **Automation:** aiProviders.ts and mcp.ts own protocol and network logic. operations.ts validates the closed edit vocabulary; proposals are reviewed against the current document, cannot edit locked objects or run arbitrary code, and are committed as a single history transaction.
+- **Plugins:** pluginFormat validates ZIP structure, permissions and WASM memory; pluginWorker executes without host imports in a time-limited Worker. IndexedDB persists packages, but restored packages start disabled.
+- **Platform:** Tauri shell shares the editor; browser recovery is local storage. Atomic native save, OS vault and mobile platform adapters are planned.
 
 ## Security boundaries
-SVG import parses content into a restricted typed model; no imported DOM is mounted, no external refs or scripts are accepted. Native document parsing is bounded and validated. Never serialize credentials into project data. Use explicit reports for unsupported imports.
+
+No imported SVG DOM is mounted. Native and imported data are validated before rendering. AI/MCP endpoints use HTTPS or explicit loopback HTTP, bounded responses, timeouts, no redirects, and explicit approval. Credentials are not serialized into documents. The plugin worker receives a bounded snapshot only, no credentials or arbitrary access to filesystem, host network or host commands. Browser CSP permits the required worker/WASM execution without enabling arbitrary JavaScript eval. No sandbox should be regarded as an absolute security guarantee.
+
+Schema evolution requires cross-runtime fixtures. Test import complexity, serialization parity, undoability and export fidelity before releasing a new schema.

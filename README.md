@@ -1,52 +1,136 @@
 # SVG Studio
 
-A Rust-first cross-platform creative design studio for editable vector artwork and motion. This repository starts with a **foundation development build**, not a completed commercial-grade release.
+**Open-source vector design, illustration, motion and creative automation studio.**
 
-## Run the browser editor
+SVG Studio brings editable vector artwork, procedural brushes, color exploration, keyframe motion, design-file import, AI-assisted edits and extensible workflows into one cross-platform application. It is maintained in the [KBRDevUz/svg-studio](https://github.com/KBRDevUz/svg-studio) repository and uses a shared TypeScript/React workspace with a Rust core and Tauri 2 desktop shell.
 
-Requires Node.js 22+ and npm.
+[O‘zbekcha](README.uz.md) · [Architecture](docs/architecture.md) · [Compatibility](docs/compatibility.md) · [AI, MCP & plugins](docs/automation.md) · [Roadmap](docs/roadmap.md) · [GNU GPL v3](LICENSE)
+
+> **Development status:** 0.1.0 development source, not a finished production release. The current source contains the working features listed below. Platform packages, external providers and full professional-format interoperability require further QA. Production builds are deliberately gated while the requested feature work continues.
+
+## Who it is for
+
+Illustrators, graphic and icon designers, UI designers, motion designers, developers creating SVG assets and creators who want to retain editable source rather than flattening their artwork. The long-term goal is a professional creative environment, not a recreation of any proprietary application's interface.
+
+## What you can do today
+
+| Workspace | Implemented capabilities |
+| --- | --- |
+| Vector design | Rectangles, rounded rectangles, ellipses, circles, lines, polygons, stars, triangles, spirals, arcs, rings, text, pencil and cubic Bézier pen. Node/handle editing, convert primitives to nodes, insert, remove, corner, smooth, reverse, split, join and simplify supported paths. |
+| Geometry | Union, subtraction, intersection, XOR, polygonal compound paths, rotated bounds, alignment and distribution. Shape region holes use even-odd filling. |
+| Document | Multiple artboards, editable object stacks, nested group paths, search, visibility, locks, reorder, duplicate, undo/redo, local recovery and portable versioned project files. |
+| Appearance | Solid fills, strokes, opacity, linear/radial gradients with editable stops, rounded corners and basic font properties. |
+| Brush Studio | 48 procedural vector presets; size, opacity, spacing, aspect, rotation, scatter, jitter, density, taper, pressure, smoothing and grain controls; pressure/tilt capture where hardware exposes them; custom preset save/import/export and stroke regeneration. |
+| Color Studio | HEX, RGB, HSL, HSV, HWB, Lab, LCH, OKLab, OKLCH and approximate CMYK conversion; color harmony, shades/tints, mixing, contrast, saved palettes, color sampling, fill and batch replacement; embedded-raster palette extraction. |
+| Animation | Timeline playback, preview, duration/FPS, stepping, zoom, per-layer numeric keyframes, custom cubic easing and preset easing, duplicate/delete and keyframe value editing; animated SVG for supported properties and PNG frame ZIP. |
+| Import | Strict supported SVG subset, embedded PNG/JPEG/WebP/GIF images, native project files, and partial local Sketch ZIP/JSON conversion with compatibility report. |
+| Export | SVG, PNG, native project, animated SVG (supported transform and opacity animation), PNG frame sequence, brush preset and Sketch import report. |
+| AI Studio | 15 provider presets across 5 API protocols, model discovery, configurable endpoint/model, streaming/stop, 34 prompt templates, structured edit proposals with explicit review, rejection and undo. |
+| MCP | Streamable HTTP client, initialization, tool/resource/prompt discovery, calls and audit; Rust stdio snapshot server with read-only discovery and structured proposals. |
+| Plugin Studio | Local .svgplugin ZIP installation, manifest/API checks, session enablement, bounded isolated WASM worker, explicit approval, JSON proposals and uninstall. |
+| Workspace | Dark/light UI, pan, zoom, grid, snapping, measurement, collapsible panels and original editable example. Shared desktop and web interface; offline PWA shell. |
+
+See [compatibility and known limitations](docs/compatibility.md) before relying on an interoperability or export workflow.
+
+## Quick start
+
+### Browser development
+
+Install Node.js 22+ and npm. Use a modern browser.
 
 ```sh
+git clone https://github.com/KBRDevUz/svg-studio.git
+cd svg-studio
 npm ci
 npm run dev
 ```
 
-Open the printed localhost URL. Use the left tool rail to draw; the Layers panel and right inspector edit the canonical document. Choose **File → Open editable example** to inspect a fully editable original poster. Projects recover locally after edits; Save downloads a portable `.svgstudio` JSON document. Export outputs SVG or transparent PNG for the active artboard.
+Open the printed local URL. Choose **File → Open editable example**, or select a drawing tool and drag inside the artboard. The Layers panel manages object selection and grouping; the inspector controls geometry and appearance. **Draw**, **Object**, **Arrange**, **Studio**, **Animation**, **AI**, **MCP** and **Plugins** expose specialized commands. Save the editable source as a .svgstudio file before exporting.
 
-## Desktop
+### Desktop development
 
-Install stable Rust and the relevant [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/).
+Install stable Rust, Node.js 22+, and the platform-specific [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/). Windows needs the C++ build tooling and WebView2, macOS needs developer tools, and Linux needs the Tauri WebKitGTK development packages.
+
 ```sh
 npm ci
 npm run desktop
-npm run desktop:build
 ```
-Tauri packages the shared frontend and validates project files through the Rust document crate. Bundles are written under `target/release/bundle`. CI attempts Windows, macOS and Linux builds. Status depends on the corresponding runner; no installer is claimed verified until CI succeeds.
 
-## Implemented foundation
+The desktop app uses the same editor and native Rust project validation. The current file-picker/download workflow is shared with the browser.
 
-- Rectangles, rounded rectangles, ellipses, lines, polygons, stars, editable text and vector paths.
-- Select, multi-select, move, resize supported geometry, rotate, pencil and Bézier pen (drag for handles), path-node and handle editing, pan, zoom, grid and snap.
-- Artboards with independent layer stacks, visibility, lock, reorder, duplicate, delete, search.
-- Fill, stroke, linear/radial multi-stop gradient, opacity, basic type properties.
-- Undo/redo, local recovery, versioned project file import/save; strict SVG subset import including supported gradients/transforms, SVG/PNG export.
-- Basic timeline playback and linear keyframes for X, Y, rotation and opacity.
-- Light and dark theme; offline browser app shell with manifest and service worker.
+### Production packaging (maintainer-controlled)
 
-SVG import intentionally rejects unsupported complex SVG rather than executing imported code or discarding unknown visual effects. Native documents are the fidelity-preserving format. The browser uses local storage for recovery, not encrypted credential storage. Desktop uses file picker/download UI in this phase.
-
-## Testing
+These commands are documented for the eventual release; they do not publish a release.
 
 ```sh
-npm test
 npm run build
-npx playwright install chromium
-npm run test:e2e
-cargo test -p svgstudio-document-model
+npm run desktop:build
 ```
 
-## Development roadmap
+Desktop bundles normally appear in `target/release/bundle/` for the host platform. GitHub Actions has a **manual** SVG Studio CI workflow for web, Rust, Windows x64, Linux x64 and macOS. Do not assume a verified installer exists until its platform build and runtime checks pass. No signing, notarization or mobile release is claimed.
 
-[Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md)
+## Core workflows
 
-Not yet implemented: full vector boolean operations, professional brush/paint catalog, advanced color profiles and typography, full animation curves and export formats, Sketch round-trip, AI providers, MCP transports and WASM plugins. These require actual tested subsystems, not inactive UI controls.
+1. **Create:** Draw shapes or paths; convert supported primitives into editable nodes; use Brush Studio for procedural strokes.
+2. **Organize:** Add artboards, search/group/lock layers, align or distribute your selections, or use boolean operations on closed filled geometry.
+3. **Style:** Adjust fill/stroke/gradient; explore color representations and palettes.
+4. **Animate:** Select a layer, add a property keyframe at the playhead, adjust its values/easing, preview and export supported animation.
+5. **Import:** Open a native project, SVG, image or supported Sketch file. Review the import report rather than assuming complete fidelity.
+6. **Automate:** Configure a provider or explicit MCP endpoint. Review model/plugin proposals before changing the current document.
+7. **Save:** Download a native editable copy and export deliverable art separately. Local recovery is not a replacement for backups.
+
+### Shortcuts
+
+| Key | Action |
+| --- | --- |
+| V / A | Selection / node editing |
+| R / O / P / B | Rectangle / ellipse / pen / pencil |
+| J / I / F / H | Brush / eyedropper / fill / pan |
+| Enter / Shift+Enter | Finish pen path / close path |
+| Ctrl or Cmd + S | Save |
+| Ctrl or Cmd + Z | Undo |
+| Ctrl or Cmd + Shift + Z | Redo |
+| Ctrl or Cmd + G / Shift+G | Group / ungroup |
+| Delete | Delete selection |
+
+## Native project and privacy
+
+The versioned .svgstudio format stores artboards, geometry, groups, appearance, embedded raster data, brush stroke parameters and animation tracks as an editable document. It does not store service tokens. The editor uses local recovery; keep exported backup copies. SVG import is deliberately restricted and rejects active or unsupported content. Sketch ZIP processing has limits and reports unsupported layers. No cloud synchronization infrastructure, account requirement, automatic AI uploads, or marketplace is implemented.
+
+AI and MCP are optional network features. Provider credentials are session-only; requests are sent to the endpoint you explicitly configure. HTTPS or explicit loopback HTTP is required. Browser/WebView CORS and local model configuration can affect connectivity. Review the displayed context and edits, and never put sensitive data in prompts or endpoint URLs. The app does not yet provide an OS credential vault.
+
+## Repository layout
+
+```text
+apps/desktop/src-tauri/    Tauri application and permissions
+frontend/src/              React editor, interaction and feature modules
+frontend/public/           PWA assets and service worker
+crates/document-model/     Native canonical schema and validation
+crates/mcp-core/           Rust stdio MCP snapshot server
+plugins/example-rectangle/ Example WASM plugin source and manifest
+tests/                     Playwright browser workflows
+docs/                      Architecture, formats, automation and roadmap
+.github/workflows/         Manually dispatched platform CI
+```
+
+## Development checks
+
+```sh
+npm run check
+npm test
+npx playwright install chromium
+npm run test:e2e
+cargo test --locked -p svgstudio-document-model -p svgstudio-mcp
+```
+
+Development checks are distinct from release/package builds. Add regression tests for model changes, geometry, import validation, undo/redo, export and security. Do not commit credentials, generated bundles or private user projects. See the [contribution guide](CONTRIBUTING.md).
+
+## License
+
+Copyright © 2026 SVG Studio contributors (KBRDevUz).
+
+SVG Studio source is licensed under the **GNU General Public License, version 3 only (SPDX: GPL-3.0-only)**. The complete license is included in [LICENSE](LICENSE). You may use, study, modify and redistribute the software under its terms. When conveying modified covered software, follow the GPL's corresponding-source and licensing conditions. Using the editor does not by itself impose the GPL on your original designs. Third-party dependencies have their own applicable licenses; keep their notices when distributing. The software is provided without warranty as described in the license.
+
+## Contributing and support
+
+Report reproducible issues in [GitHub Issues](https://github.com/KBRDevUz/svg-studio/issues). Include platform, version/commit, steps, expected/actual result and a non-confidential minimal sample. Read the [roadmap](docs/roadmap.md) before adding a new feature, and the [security policy](SECURITY.md) for vulnerabilities.

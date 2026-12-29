@@ -2625,6 +2625,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "svgstudio-mcp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "svgstudio-document-model",
+]
+
+[[package]]
 name = "swift-rs"
 version = "1.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

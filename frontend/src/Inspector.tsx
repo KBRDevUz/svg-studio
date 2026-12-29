@@ -8,6 +8,7 @@ import {
   resize,
   validColor,
   Track,
+  animatedProperties,
   clamp,
 } from "./model";
 function Field({
@@ -401,11 +402,22 @@ export function Inspector({
           </Section>
         )}
         <Section title="Animation keyframes">
-          {(["x", "y", "rotation", "opacity"] as const).map((p) => (
-            <button key={p} className="sub-button" onClick={() => keyframe(p)}>
-              <Diamond size={13} /> Add {p} keyframe
-            </button>
-          ))}
+          {animatedProperties
+            .filter(
+              (p) =>
+                !(s.d && ["w", "h"].includes(p)) &&
+                (p !== "radius" || s.kind === "rect") &&
+                (p !== "fontSize" || s.kind === "text"),
+            )
+            .map((p) => (
+              <button
+                key={p}
+                className="sub-button"
+                onClick={() => keyframe(p)}
+              >
+                <Diamond size={13} /> Add {p} keyframe
+              </button>
+            ))}
         </Section>
       </fieldset>
     </aside>

@@ -10,6 +10,9 @@ import {
   Star,
   PenTool,
   Pencil,
+  Brush,
+  Pipette,
+  PaintBucket,
   Type,
   FilePlus,
   FolderOpen,
@@ -55,12 +58,41 @@ import {
   uid,
   resize,
   setKey,
+  updateKey,
   Track,
   clamp,
 } from "./model";
 import { validateProject } from "./platform";
 import { history, commit, undo, redo } from "./history";
 import { Canvas, Tool, toolNames } from "./Canvas";
+import {
+  booleanShapes,
+  arrange,
+  groupSelection,
+  ungroupSelection,
+  type BooleanMode,
+  type AlignMode,
+} from "./geometry";
+import {
+  toEditablePath,
+  reversePath,
+  simplifyPath,
+  smoothNodes,
+  joinPaths,
+} from "./pathEditing";
+import { LayerTree } from "./LayerTree";
+import { BrushStudio } from "./BrushStudio";
+import { ColorStudio } from "./ColorStudio";
+import { importSketch, type CompatibilityReport } from "./sketch";
+import { SketchReport } from "./SketchReport";
+import { imageObject } from "./images";
+import { animatedSvg, exportPngSequence } from "./animationExport";
+import { AIStudio, type AISession } from "./AIStudio";
+import { McpStudio } from "./McpStudio";
+import { PluginStudio } from "./PluginStudio";
+import { replaceColor, channels, fromChannels } from "./color";
+import { brushPresets, regenerateBrush } from "./brush";
+import type { BrushConfig } from "./brushTypes";
 import { Inspector } from "./Inspector";
 import { Timeline } from "./Timeline";
 import { exampleDocument } from "./example";
@@ -76,6 +108,9 @@ const tools = [
   { id: "star", icon: Star, key: "S" },
   { id: "pen", icon: PenTool, key: "P" },
   { id: "pencil", icon: Pencil, key: "B" },
+  { id: "brush", icon: Brush, key: "J" },
+  { id: "eyedropper", icon: Pipette, key: "I" },
+  { id: "bucket", icon: PaintBucket, key: "F" },
   { id: "text", icon: Type, key: "T" },
 ] as const;
 const STORAGE = "svg-studio.recovery.v1";
@@ -133,10 +168,38 @@ export default function App() {
     [light, setLight] = useState(false),
     [menu, setMenu] = useState(""),
     [notice, setNotice] = useState(""),
-    [saved, setSaved] = useState(true);
+    [saved, setSaved] = useState(true),
+    [studio, setStudio] = useState<"inspector" | "brush" | "color">(
+      "inspector",
+    ),
+    [brush, setBrush] = useState<BrushConfig>(brushPresets[0]),
+    [brushColor, setBrushColor] = useState("#8470ef"),
+    [sketchReport, setSketchReport] = useState<CompatibilityReport | null>(
+      null,
+    ),
+    [exporting, setExporting] = useState(false),
+    [aiOpen, setAiOpen] = useState(false),
+    [mcpOpen, setMcpOpen] = useState(false),
+    [pluginsOpen, setPluginsOpen] = useState(false),
+    [aiSession, setAiSession] = useState<AISession>({
+      providers: [],
+      current: "",
+      messages: [],
+    });
   const file = useRef<HTMLInputElement>(null),
     noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     primary = b.objects.find((s) => s.id === selected[0]);
+  function activateTool(t: Tool) {
+    setTool(t);
+    setPreview(false);
+    if (t === "brush") {
+      setStudio("brush");
+      setRight(true);
+    } else if (t === "eyedropper" || t === "bucket") {
+      setStudio("color");
+      setRight(true);
+    } else setStudio("inspector");
+  }
   function flash(message: string) {
     setNotice(message);
     clearTimeout(noticeTimer.current);
@@ -194,6 +257,20 @@ export default function App() {
   }
   async function importFile(f: File) {
     try {
+      if (f.name.toLowerCase().endsWith(".sketch")) {
+        if (f.size > 32_000_000) throw Error("Sketch exceeds 32 MB");
+        const out = importSketch(new Uint8Array(await f.arrayBuffer()), f.name);
+        openDocument(out.document);
+        setSketchReport(out.report);
+        return;
+      }
+      if (/\.(png|jpe?g|webp|gif)$/i.test(f.name)) {
+        const s = await imageObject(f, b.width, b.height);
+        objects([...b.objects, s]);
+        select([s.id]);
+        flash("Embedded image added");
+        return;
+      }
       if (f.size > 20_000_000) throw Error("File exceeds size limit");
       const raw = await f.text();
       if (f.name.toLowerCase().endsWith(".svg")) {
@@ -228,6 +305,33 @@ export default function App() {
       flash(String(e));
     }
   }
+  function exportAnimated() {
+    const out = animatedSvg(doc);
+    if (
+      out.warnings.length &&
+      !confirm(out.warnings.join("\n") + "\nContinue?")
+    )
+      return;
+    download(
+      doc.name + "-animated.svg",
+      new Blob([out.markup], { type: "image/svg+xml" }),
+    );
+    flash("Animated SVG exported");
+  }
+  async function frames() {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      await exportPngSequence(doc, (n, total) =>
+        flash("Rendering " + n + "/" + total),
+      );
+      flash("PNG sequence exported");
+    } catch (e) {
+      flash(String(e));
+    } finally {
+      setExporting(false);
+    }
+  }
   const remove = () => {
     objects(b.objects.filter((s) => !selected.includes(s.id) || s.locked));
     select([]);
@@ -246,6 +350,71 @@ export default function App() {
       objects([...b.objects, ...copies]);
       select(copies.map((s) => s.id));
     }
+  }
+  function pathEdit(fn: (s: Shape) => Shape) {
+    try {
+      const next = b.objects.map((s) =>
+        selected.includes(s.id) && !s.locked ? fn(s) : s,
+      );
+      objects(next);
+      setTool("node");
+      setStudio("inspector");
+    } catch (e) {
+      flash(String(e));
+    }
+  }
+  function joinSelected() {
+    try {
+      const a = b.objects.filter((s) => selected.includes(s.id) && !s.locked);
+      if (a.length !== 2) throw Error("Select two open paths");
+      const s = joinPaths(a[0], a[1]);
+      objects(
+        b.objects.flatMap((o) =>
+          o.id === a[1].id ? [s] : o.id === a[0].id ? [] : [o],
+        ),
+      );
+      select([s.id]);
+      setTool("node");
+    } catch (e) {
+      flash(String(e));
+    }
+  }
+  function boolean(mode: BooleanMode) {
+    try {
+      const chosen = b.objects.filter(
+        (s) => selected.includes(s.id) && !s.locked && !s.hidden,
+      );
+      const next = booleanShapes(chosen, mode);
+      if (!next) {
+        flash("The Boolean result is empty; original objects preserved.");
+        return;
+      }
+      const ids = new Set(chosen.map((s) => s.id));
+      const last = b.objects.findLastIndex((s) => ids.has(s.id));
+      objects(
+        b.objects.flatMap((s, i) =>
+          i === last ? [next] : ids.has(s.id) ? [] : [s],
+        ),
+      );
+      select([next.id]);
+      flash("Boolean " + mode + " applied");
+    } catch (e) {
+      flash(String(e));
+    }
+  }
+  function align(mode: AlignMode) {
+    objects(arrange(b.objects, selected, mode));
+  }
+  function group() {
+    try {
+      objects(groupSelection(b.objects, selected));
+      flash("Grouped selection");
+    } catch (e) {
+      flash(String(e));
+    }
+  }
+  function ungroup() {
+    objects(ungroupSelection(b.objects, selected));
   }
   function reorder(direction: number) {
     if (!primary || primary.locked) return;
@@ -296,6 +465,7 @@ export default function App() {
     apply({
       ...doc,
       duration,
+      markers: doc.markers?.filter((m) => m.time <= duration),
       tracks: doc.tracks.map((t) => ({
         ...t,
         keys: t.keys.filter((k) => k.time <= duration),
@@ -328,6 +498,9 @@ export default function App() {
         } else if (k === "o") {
           e.preventDefault();
           file.current?.click();
+        } else if (k === "g") {
+          e.preventDefault();
+          e.shiftKey ? ungroup() : group();
         } else if (k === "a") {
           e.preventDefault();
           select(
@@ -373,7 +546,7 @@ export default function App() {
         e.preventDefault();
       } else {
         const match = tools.find((t) => t.key.toLowerCase() === k);
-        if (match) setTool(match.id);
+        if (match) activateTool(match.id);
       }
     };
     window.addEventListener("keydown", key);
@@ -386,6 +559,8 @@ export default function App() {
       ["Save project", save],
       ["Export SVG", svg],
       ["Export PNG", png],
+      ["Export animated SVG", exportAnimated],
+      ["Export PNG frame sequence", () => void frames()],
       [
         "Open editable example",
         () => {
@@ -408,6 +583,50 @@ export default function App() {
       ["Bring forward", () => reorder(1)],
       ["Send backward", () => reorder(-1)],
       ["Duplicate", duplicate],
+      ["Group selection · Ctrl+G", group],
+      ["Ungroup · Ctrl+Shift+G", ungroup],
+      ["Union", () => boolean("union")],
+      ["Subtract (back minus front)", () => boolean("subtract")],
+      ["Intersect", () => boolean("intersect")],
+      ["Exclude / XOR", () => boolean("exclude")],
+      ["Convert to editable path", () => pathEdit(toEditablePath)],
+      ["Reverse path", () => pathEdit(reversePath)],
+      ["Smooth path", () => pathEdit((s) => smoothNodes(toEditablePath(s)))],
+      [
+        "Simplify polyline",
+        () => pathEdit((s) => simplifyPath(toEditablePath(s))),
+      ],
+      ["Join two open paths", joinSelected],
+    ],
+    Draw: [
+      ["Rounded rectangle", () => activateTool("rounded")],
+      ["Circle", () => activateTool("circle")],
+      ["Triangle", () => activateTool("triangle")],
+      ["Spiral", () => activateTool("spiral")],
+      ["Arc", () => activateTool("arc")],
+      ["Ring / donut", () => activateTool("ring")],
+      ["Measure", () => activateTool("measure")],
+    ],
+    Arrange: [
+      ["Align left", () => align("left")],
+      ["Align center", () => align("center")],
+      ["Align right", () => align("right")],
+      ["Align top", () => align("top")],
+      ["Align middle", () => align("middle")],
+      ["Align bottom", () => align("bottom")],
+      ["Distribute horizontally", () => align("distribute-x")],
+      ["Distribute vertically", () => align("distribute-y")],
+    ],
+    Studio: [
+      ["Brush Studio", () => activateTool("brush")],
+      [
+        "Color Studio",
+        () => {
+          setStudio("color");
+          setRight(true);
+        },
+      ],
+      ["Object Inspector", () => setStudio("inspector")],
     ],
     View: [
       ["Fit artboard", () => setFitSignal((i) => i + 1)],
@@ -421,19 +640,22 @@ export default function App() {
       ["Play / pause", () => setPlaying(!playing)],
       ["Go to start", () => setTime(0)],
     ],
+    AI: [["AI Studio", () => setAiOpen(true)]],
+    MCP: [["MCP connections", () => setMcpOpen(true)]],
+    Plugins: [["Plugin Studio", () => setPluginsOpen(true)]],
     Help: [
       [
         "Show keyboard shortcuts",
         () =>
           flash(
-            "V Selection · A Nodes · R Rectangle · O Ellipse · P Pen · B Pencil · H Pan · Ctrl+S Save · Ctrl+Z Undo · Delete Remove",
+            "V Selection · A Nodes · R Rectangle · O Ellipse · P Pen · B Pencil · J Brush · I Eyedropper · F Fill · H Pan · Ctrl+G Group · Ctrl+S Save · Ctrl+Z Undo · Delete Remove",
           ),
       ],
       [
         "About SVG Studio",
         () =>
           flash(
-            "SVG Studio 0.1.0 — editable vector workspace, foundation development build. Advanced modules are not yet implemented.",
+            "SVG Studio 0.1.0 — vector design, illustration, animation and creative automation. Developed by KBRDevUz and contributors. GPL-3.0-only. Development preview; see README for limitations.",
           ),
       ],
     ],
@@ -617,7 +839,7 @@ export default function App() {
                 active={tool === id}
                 onClick={() => {
                   setPreview(false);
-                  setTool(id);
+                  activateTool(id);
                 }}
               >
                 <Icon size={19} strokeWidth={1.7} />
@@ -685,53 +907,13 @@ export default function App() {
                 <span className="spacer" />
                 <span className="panel-small">{b.objects.length}</span>
               </div>
-              {[...b.objects]
-                .reverse()
-                .filter((s) =>
-                  s.name.toLowerCase().includes(query.toLowerCase()),
-                )
-                .map((s) => {
-                  const Icon =
-                    tools.find((t) => t.id === s.kind)?.icon ?? PenTool;
-                  return (
-                    <div
-                      key={s.id}
-                      className={
-                        "layer-row " +
-                        (selected.includes(s.id) ? "selected" : "") +
-                        (s.hidden ? " hidden-layer" : "")
-                      }
-                    >
-                      <button
-                        className="layer-name"
-                        onClick={(e) =>
-                          select(
-                            e.shiftKey
-                              ? selected.includes(s.id)
-                                ? selected.filter((i) => i !== s.id)
-                                : [...selected, s.id]
-                              : [s.id],
-                          )
-                        }
-                      >
-                        <Icon size={15} />
-                        <span>{s.name}</span>
-                      </button>
-                      <button
-                        title={s.hidden ? "Show layer" : "Hide layer"}
-                        onClick={() => patch({ ...s, hidden: !s.hidden })}
-                      >
-                        {s.hidden ? <EyeOff size={13} /> : <Eye size={13} />}
-                      </button>
-                      <button
-                        title={s.locked ? "Unlock" : "Lock"}
-                        onClick={() => patch({ ...s, locked: !s.locked })}
-                      >
-                        {s.locked ? <Lock size={13} /> : <Unlock size={13} />}
-                      </button>
-                    </div>
-                  );
-                })}
+              <LayerTree
+                objects={b.objects}
+                selected={selected}
+                select={select}
+                apply={objects}
+                query={query}
+              />
               {!b.objects.length && (
                 <div className="empty-info">
                   Draw your first shape using the tools on the left.
@@ -785,6 +967,11 @@ export default function App() {
             apply={objects}
             tool={tool}
             setTool={setTool}
+            brush={brush}
+            brushColor={brushColor}
+            onSample={(c) =>
+              setBrushColor(fromChannels("RGB", channels(c, "RGB")))
+            }
             zoom={zoom}
             setZoom={setZoom}
             grid={grid}
@@ -821,18 +1008,66 @@ export default function App() {
               })
             }
             setDuration={changeDuration}
+            setFps={(fps) => apply({ ...doc, fps })}
+            editKey={(t, old, key) =>
+              apply(updateKey(doc, t.objectId, t.property, old, key))
+            }
+            setMarkers={(markers) => apply({ ...doc, markers })}
           />
         </div>
-        {right && (
-          <Inspector
-            s={primary}
-            board={b}
-            count={selected.length}
-            patch={patch}
-            patchBoard={patchBoard}
-            keyframe={addKey}
-          />
-        )}
+        {right &&
+          (studio === "brush" ? (
+            <BrushStudio
+              config={brush}
+              setConfig={setBrush}
+              color={brushColor}
+              setColor={setBrushColor}
+              notice={flash}
+              close={() => setStudio("inspector")}
+              applyStroke={
+                primary?.brush && !primary.locked
+                  ? () => patch(regenerateBrush(primary, brush))
+                  : undefined
+              }
+            />
+          ) : studio === "color" ? (
+            <ColorStudio
+              color={brushColor}
+              setColor={setBrushColor}
+              objects={b.objects}
+              apply={(color, target) => {
+                if (!selected.length) {
+                  flash("Select objects first");
+                  return;
+                }
+                objects(
+                  b.objects.map((s) =>
+                    selected.includes(s.id) && !s.locked
+                      ? target === "fill"
+                        ? { ...s, fill: { kind: "solid", color } }
+                        : { ...s, stroke: color }
+                      : s,
+                  ),
+                );
+              }}
+              replace={(old, next) =>
+                objects(replaceColor(b.objects, old, next))
+              }
+              eyedrop={() => activateTool("eyedropper")}
+              bucket={() => activateTool("bucket")}
+              close={() => setStudio("inspector")}
+              notify={flash}
+            />
+          ) : (
+            <Inspector
+              s={primary}
+              board={b}
+              count={selected.length}
+              patch={patch}
+              patchBoard={patchBoard}
+              keyframe={addKey}
+            />
+          ))}
       </div>
       <footer className="statusbar">
         <span>
@@ -849,12 +1084,12 @@ export default function App() {
           {b.width} × {b.height} px
         </span>
         <span>{doc.fps} fps</span>
-        <span>0.1.0 · Foundation</span>
+        <span>0.1.0 · Development</span>
       </footer>
       <input
         ref={file}
         type="file"
-        accept=".svgstudio,.svg,.json"
+        accept=".svgstudio,.svg,.json,.sketch,.png,.jpg,.jpeg,.webp,.gif"
         hidden
         onChange={(e) => {
           if (e.target.files?.[0]) void importFile(e.target.files[0]);
@@ -865,6 +1100,31 @@ export default function App() {
         <div role="status" className="toast" onClick={() => setNotice("")}>
           {notice}
         </div>
+      )}
+      {pluginsOpen && (
+        <PluginStudio
+          doc={doc}
+          selected={selected}
+          apply={apply}
+          close={() => setPluginsOpen(false)}
+        />
+      )}
+      {mcpOpen && <McpStudio close={() => setMcpOpen(false)} />}
+      {aiOpen && (
+        <AIStudio
+          doc={doc}
+          selected={selected}
+          apply={apply}
+          close={() => setAiOpen(false)}
+          session={aiSession}
+          setSession={setAiSession}
+        />
+      )}
+      {sketchReport && (
+        <SketchReport
+          report={sketchReport}
+          close={() => setSketchReport(null)}
+        />
       )}
     </main>
   );

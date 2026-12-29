@@ -1,0 +1,9 @@
+[package]
+name = "svgstudio-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+svgstudio-document-model = {path="../document-model"}
+serde_json.workspace = true

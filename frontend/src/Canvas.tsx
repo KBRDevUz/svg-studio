@@ -14,6 +14,18 @@ import {
   clamp,
 } from "./model";
 import { fillValue, gradientId } from "./format";
+import { groupMembers } from "./geometry";
+import { makeBrushStroke } from "./brush";
+import {
+  parametric,
+  type ParametricKind,
+  insertNode,
+  removeNode,
+  smoothNodes,
+  cornerNode,
+  splitPath,
+} from "./pathEditing";
+import type { BrushConfig, BrushSample } from "./brushTypes";
 export type Tool =
   | "select"
   | "node"
@@ -25,6 +37,11 @@ export type Tool =
   | "star"
   | "pen"
   | "pencil"
+  | "brush"
+  | "eyedropper"
+  | "bucket"
+  | ParametricKind
+  | "measure"
   | "text";
 export const toolNames: Record<Tool, string> = {
   select: "Selection",
@@ -37,6 +54,16 @@ export const toolNames: Record<Tool, string> = {
   star: "Star",
   pen: "Pen",
   pencil: "Pencil",
+  brush: "Brush",
+  eyedropper: "Eyedropper",
+  bucket: "Fill bucket",
+  rounded: "Rounded rectangle",
+  circle: "Circle",
+  triangle: "Triangle",
+  spiral: "Spiral",
+  arc: "Arc",
+  ring: "Ring",
+  measure: "Measure",
   text: "Text",
 };
 function Artwork({ s }: { s: Shape }) {
@@ -91,7 +118,17 @@ function Artwork({ s }: { s: Shape }) {
             .join(" ")}
         />
       ) : s.kind === "path" ? (
-        <path d={pathData(s)} />
+        <path
+          d={pathData(s)}
+          fillRule={s.regions?.length || s.evenOdd ? "evenodd" : "nonzero"}
+        />
+      ) : s.kind === "image" ? (
+        <image
+          href={s.imageData}
+          width={s.w}
+          height={s.h}
+          preserveAspectRatio="none"
+        />
       ) : (
         <text y={s.fontSize} fontSize={s.fontSize} fontFamily="sans-serif">
           {s.text}
@@ -108,14 +145,19 @@ type Drag = {
     | "pan"
     | "node"
     | "pencil"
+    | "brush"
     | "pen"
-    | "handle";
+    | "handle"
+    | "measure";
   handle?: "in" | "out";
   start: Point;
   original: Shape[];
   id?: string;
+  ids?: string[];
   index?: number;
   points?: Point[];
+  samples?: BrushSample[];
+  seed?: number;
   pan?: Point;
 };
 type Props = {
@@ -132,6 +174,9 @@ type Props = {
   time: number;
   preview: boolean;
   fitSignal: number;
+  brush: BrushConfig;
+  brushColor: string;
+  onSample: (color: string) => void;
 };
 export function Canvas({
   doc,
@@ -147,6 +192,9 @@ export function Canvas({
   time,
   preview,
   fitSignal,
+  brush,
+  brushColor,
+  onSample,
 }: Props) {
   const b = activeBoard(doc),
     root = useRef<SVGSVGElement>(null),
@@ -154,7 +202,12 @@ export function Canvas({
     [pan, setPan] = useState<Point>({ x: 0, y: 0 }),
     [draft, setDraft] = useState<Shape[] | null>(null),
     [pen, setPen] = useState<Point[]>([]),
-    [size, setSize] = useState({ w: 800, h: 500 });
+    [size, setSize] = useState({ w: 800, h: 500 }),
+    [anchor, setAnchor] = useState<{ id: string; index: number } | null>(null),
+    [measurement, setMeasurement] = useState<{ a: Point; b: Point } | null>(
+      null,
+    ),
+    [nodeMessage, setNodeMessage] = useState("");
   const drag = useRef<Drag | null>(null),
     draftRef = useRef<Shape[] | null>(null);
   useEffect(() => {
@@ -177,6 +230,8 @@ export function Canvas({
   }, [fitSignal, b.id, size.w, size.h, b.width, b.height]);
   useEffect(() => {
     setPen([]);
+    setAnchor(null);
+    setMeasurement(null);
     setDraft(null);
     draftRef.current = null;
     drag.current = null;
@@ -207,6 +262,35 @@ export function Canvas({
     const s = b.objects.find((s) => s.id === id);
     if (s?.locked && (tool === "select" || tool === "node")) return;
     const capture = () => root.current!.setPointerCapture(e.pointerId);
+    if (tool === "eyedropper") {
+      if (s) {
+        const color =
+          s.fill.kind === "solid" ? s.fill.color : s.fill.stops[0].color;
+        if (color !== "none") onSample(color);
+        else if (s.stroke !== "none") onSample(s.stroke);
+      }
+      return;
+    }
+    if (tool === "bucket") {
+      if (s && !s.locked) {
+        apply(
+          b.objects.map((o) =>
+            o.id === s.id
+              ? { ...o, fill: { kind: "solid", color: brushColor } }
+              : o,
+          ),
+        );
+        select([s.id]);
+      }
+      return;
+    }
+
+    if (tool === "measure") {
+      capture();
+      setMeasurement({ a: p, b: p });
+      drag.current = { kind: "measure", start: p, original: b.objects };
+      return;
+    }
     if (tool === "hand" || e.button === 1) {
       capture();
       drag.current = {
@@ -236,8 +320,13 @@ export function Canvas({
             : [...selected, s.id]
           : selected.includes(s.id)
             ? selected
-            : [s.id];
+            : tool === "select"
+              ? groupMembers(b.objects, s)
+              : [s.id];
       select(ids);
+      if (mode === "node" || mode === "handle")
+        setAnchor({ id: s.id, index: index! });
+      else setAnchor(null);
       if (!ids.includes(s.id)) return;
       capture();
       drag.current = {
@@ -245,12 +334,32 @@ export function Canvas({
         start: p,
         original: b.objects,
         id,
+        ids,
         index,
         handle,
       };
       return;
     }
     capture();
+    if (tool === "brush") {
+      const sample = {
+        ...p,
+        pressure: e.pointerType === "pen" ? e.pressure : 1,
+        tilt: e.tiltX ?? 0,
+      };
+      const seed = Math.floor(Math.random() * 0xffffffff);
+      const next = makeBrushStroke([sample], brush, brushColor, seed);
+      drag.current = {
+        kind: "brush",
+        start: p,
+        original: b.objects,
+        samples: [sample],
+        seed,
+        id: next.id,
+      };
+      update([...b.objects, next]);
+      return;
+    }
     if (tool === "pencil") {
       drag.current = {
         kind: "pencil",
@@ -260,14 +369,28 @@ export function Canvas({
       };
       return;
     }
-    const t = tool === "text" ? "text" : (tool as Kind);
-    const next = shape(
-      t,
-      round(p.x),
-      round(p.y),
-      t === "text" ? 180 : 1,
-      t === "text" ? 44 : 1,
-    );
+    const parametricTool = [
+      "rounded",
+      "circle",
+      "triangle",
+      "spiral",
+      "arc",
+      "ring",
+    ].includes(tool);
+    const t = parametricTool
+      ? "path"
+      : tool === "text"
+        ? "text"
+        : (tool as Kind);
+    const next = parametricTool
+      ? parametric(tool as ParametricKind, round(p.x), round(p.y), 1, 1)
+      : shape(
+          t,
+          round(p.x),
+          round(p.y),
+          t === "text" ? 180 : 1,
+          t === "text" ? 44 : 1,
+        );
     select([next.id]);
     drag.current = { kind: "draw", start: p, original: b.objects, id: next.id };
     update([...b.objects, next]);
@@ -278,6 +401,10 @@ export function Canvas({
     const p = point(e),
       dx = p.x - g.start.x,
       dy = p.y - g.start.y;
+    if (g.kind === "measure") {
+      setMeasurement({ a: g.start, b: p });
+      return;
+    }
     if (g.kind === "pen") {
       if (Math.hypot(dx, dy) > 3 / zoom)
         setPen((old) =>
@@ -326,7 +453,7 @@ export function Canvas({
     if (g.kind === "move") {
       update(
         g.original.map((s) =>
-          selected.includes(s.id) && !s.locked
+          (g.ids ?? selected).includes(s.id) && !s.locked
             ? { ...s, x: round(s.x + dx), y: round(s.y + dy) }
             : s,
         ),
@@ -355,13 +482,30 @@ export function Canvas({
                 ...s,
                 points: s.points.map((v, i) =>
                   i === g.index
-                    ? { x: round(v.x + dx), y: round(v.y + dy) }
+                    ? { ...v, x: round(v.x + dx), y: round(v.y + dy) }
                     : v,
                 ),
               }
             : s,
         ),
       );
+      return;
+    }
+    if (g.kind === "brush") {
+      const samples = g.samples!,
+        last = samples[samples.length - 1];
+      if (
+        samples.length < 5000 &&
+        Math.hypot(p.x - last.x, p.y - last.y) > 1 / zoom
+      ) {
+        samples.push({
+          ...p,
+          pressure: e.pointerType === "pen" ? e.pressure : 1,
+          tilt: e.tiltX ?? 0,
+        });
+        const next = makeBrushStroke(samples, brush, brushColor, g.seed);
+        update([...g.original, { ...next, id: g.id! }]);
+      }
       return;
     }
     if (g.kind === "pencil") {
@@ -378,6 +522,21 @@ export function Canvas({
     if (g.kind === "draw") {
       const s = draftRef.current?.find((s) => s.id === g.id);
       if (!s || s.kind === "text") return;
+      if (
+        ["rounded", "circle", "triangle", "spiral", "arc", "ring"].includes(
+          tool,
+        )
+      ) {
+        const next = parametric(
+          tool as ParametricKind,
+          round(Math.min(g.start.x, p.x)),
+          round(Math.min(g.start.y, p.y)),
+          Math.max(1, round(Math.abs(dx))),
+          Math.max(1, round(Math.abs(dy))),
+        );
+        update([...g.original, { ...next, id: s.id }]);
+        return;
+      }
       if (tool === "line") {
         const line = pathFromPoints([g.start, p]);
         update([...g.original, { ...line, id: s.id, name: "Line" }]);
@@ -400,7 +559,8 @@ export function Canvas({
     drag.current = null;
     if (g && draftRef.current) {
       const next = draftRef.current;
-      if (g.kind === "pencil") select([next[next.length - 1].id]);
+      if (g.kind === "pencil" || g.kind === "brush")
+        select([next[next.length - 1].id]);
       apply(next);
     }
     draftRef.current = null;
@@ -595,6 +755,31 @@ export function Canvas({
                     ))}
                 </g>
               ))}
+          {measurement && (
+            <g pointerEvents="none">
+              <line
+                x1={measurement.a.x}
+                y1={measurement.a.y}
+                x2={measurement.b.x}
+                y2={measurement.b.y}
+                stroke="#7659ff"
+                strokeWidth={1.5 / zoom}
+                strokeDasharray={`${5 / zoom} ${3 / zoom}`}
+              />
+              <circle
+                cx={measurement.a.x}
+                cy={measurement.a.y}
+                r={3 / zoom}
+                fill="#7659ff"
+              />
+              <circle
+                cx={measurement.b.x}
+                cy={measurement.b.y}
+                r={3 / zoom}
+                fill="#7659ff"
+              />
+            </g>
+          )}
           {pen.length > 0 && (
             <g pointerEvents="none">
               <path
@@ -628,6 +813,63 @@ export function Canvas({
           <button onClick={() => finishPen(true)} disabled={pen.length < 2}>
             Close
           </button>
+        </div>
+      )}
+      {measurement && tool === "measure" && (
+        <div className="canvas-hint">
+          Distance{" "}
+          {Math.hypot(
+            measurement.b.x - measurement.a.x,
+            measurement.b.y - measurement.a.y,
+          ).toFixed(2)}{" "}
+          px · X {(measurement.b.x - measurement.a.x).toFixed(1)} · Y{" "}
+          {(measurement.b.y - measurement.a.y).toFixed(1)} · Angle{" "}
+          {(
+            (Math.atan2(
+              measurement.b.y - measurement.a.y,
+              measurement.b.x - measurement.a.x,
+            ) *
+              180) /
+            Math.PI
+          ).toFixed(1)}
+          °
+        </div>
+      )}
+      {tool === "node" && anchor && (
+        <div className="canvas-hint node-toolbar">
+          {(["Insert", "Remove", "Smooth", "Corner", "Split"] as const).map(
+            (name) => (
+              <button
+                key={name}
+                onClick={() => {
+                  try {
+                    const s = b.objects.find((s) => s.id === anchor.id);
+                    if (!s || s.locked || s.d || s.regions) return;
+                    const next =
+                      name === "Insert"
+                        ? [insertNode(s, anchor.index)]
+                        : name === "Remove"
+                          ? [removeNode(s, anchor.index)]
+                          : name === "Smooth"
+                            ? [smoothNodes(s, anchor.index)]
+                            : name === "Corner"
+                              ? [cornerNode(s, anchor.index)]
+                              : splitPath(s, anchor.index);
+                    apply(
+                      b.objects.flatMap((o) => (o.id === s.id ? next : [o])),
+                    );
+                    setNodeMessage("");
+                    setAnchor(null);
+                  } catch (e) {
+                    setNodeMessage(String(e));
+                  }
+                }}
+              >
+                {name}
+              </button>
+            ),
+          )}
+          {nodeMessage && <span>{nodeMessage}</span>}
         </div>
       )}
     </div>

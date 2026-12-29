@@ -110,7 +110,22 @@ export function svgMarkup(d: Document, selected?: string[]) {
               '"/>';
             break;
           case "path":
-            inner = '<path d="' + esc(pathData(s)) + '"/>';
+            inner =
+              '<path d="' +
+              esc(pathData(s)) +
+              '"' +
+              (s.regions?.length || s.evenOdd ? ' fill-rule="evenodd"' : "") +
+              "/>";
+            break;
+          case "image":
+            inner =
+              '<image width="' +
+              s.w +
+              '" height="' +
+              s.h +
+              '" href="' +
+              esc(s.imageData ?? "") +
+              '" preserveAspectRatio="none"/>';
             break;
           case "text":
             inner =
@@ -164,7 +179,7 @@ export function download(name: string, blob: Blob) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
-export async function exportPng(d: Document) {
+export async function rasterizePng(d: Document): Promise<Blob> {
   const b = activeBoard(d);
   if (b.width * b.height > 64_000_000) throw Error("PNG pixel limit exceeded");
   const url = URL.createObjectURL(
@@ -181,10 +196,13 @@ export async function exportPng(d: Document) {
     const blob = await new Promise<Blob>((res, rej) =>
       canvas.toBlob((b) => (b ? res(b) : rej(Error("PNG encoding failed")))),
     );
-    download(d.name + ".png", blob);
+    return blob;
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+export async function exportPng(d: Document) {
+  download(d.name + ".png", await rasterizePng(d));
 }
 export function importSvg(raw: string): {
   document: Document;
@@ -325,8 +343,9 @@ export function importSvg(raw: string): {
       line: ["x1", "y1", "x2", "y2"],
       polygon: ["points"],
       polyline: ["points"],
-      path: ["d"],
+      path: ["d", "fill-rule"],
       text: ["x", "y", "font-size", "font-family"],
+      image: ["x", "y", "width", "height", "href", "preserveAspectRatio"],
     };
     if (!(tag in attrs)) throw Error("Unsupported SVG element: " + tag);
     allowed(el, [...common, ...attrs[tag]]);
@@ -420,11 +439,34 @@ export function importSvg(raw: string): {
       case "path":
         s = shape("path", 0, 0, state.w ?? b.width, state.h ?? b.height);
         s.d = el.getAttribute("d") ?? "";
+        const rule = el.getAttribute("fill-rule");
+        if (rule && rule !== "evenodd" && rule !== "nonzero")
+          throw Error("Unsupported fill rule");
+        s.evenOdd = rule === "evenodd";
         if (state.w === undefined)
           warnings.push(
             "Path geometry editable as SVG path data; bounds use artboard",
           );
         break;
+      case "image": {
+        const href = el.getAttribute("href") ?? "";
+        if (
+          !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(
+            href,
+          ) ||
+          href.length > 5400000
+        )
+          throw Error("Only embedded raster images are supported");
+        s = shape(
+          "image",
+          n(el, "x"),
+          n(el, "y"),
+          n(el, "width"),
+          n(el, "height"),
+        );
+        s.imageData = href;
+        break;
+      }
       case "text":
         if (
           el.children.length ||

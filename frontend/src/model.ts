@@ -1,3 +1,5 @@
+import { ease, easings, type Easing, type Bezier } from "./easing";
+import { isBrushStroke, type BrushStroke } from "./brushTypes";
 export type Point = {
   x: number;
   y: number;
@@ -17,7 +19,8 @@ export type Kind =
   | "polygon"
   | "star"
   | "path"
-  | "text";
+  | "text"
+  | "image";
 export type Shape = {
   id: string;
   name: string;
@@ -39,11 +42,33 @@ export type Shape = {
   d: string;
   text: string;
   fontSize: number;
+  regions?: [number, number][][][];
+  groupPath?: { id: string; name: string }[];
+  evenOdd?: boolean;
+  brush?: BrushStroke;
+  imageData?: string;
 };
-export type Keyframe = { time: number; value: number };
+export type Keyframe = {
+  time: number;
+  value: number;
+  easing?: Easing;
+  bezier?: Bezier;
+};
+export const animatedProperties = [
+  "x",
+  "y",
+  "w",
+  "h",
+  "rotation",
+  "opacity",
+  "strokeWidth",
+  "radius",
+  "fontSize",
+] as const;
+export type AnimatedProperty = (typeof animatedProperties)[number];
 export type Track = {
   objectId: string;
-  property: "x" | "y" | "rotation" | "opacity";
+  property: AnimatedProperty;
   keys: Keyframe[];
 };
 export type Board = {
@@ -62,6 +87,7 @@ export type Document = {
   duration: number;
   fps: number;
   tracks: Track[];
+  markers?: { id: string; time: number; label: string }[];
 };
 export const uid = () =>
   globalThis.crypto.randomUUID?.() ??
@@ -137,6 +163,16 @@ export function polygonPoints(w: number, h: number, count = 6, star = false) {
   });
 }
 export function pathData(s: Shape) {
+  if (s.regions?.length)
+    return s.regions
+      .flatMap((p) =>
+        p.map(
+          (r) =>
+            r.map(([x, y], i) => (i ? "L" : "M") + x + " " + y).join(" ") +
+            " Z",
+        ),
+      )
+      .join(" ");
   if (s.d) return s.d;
   if (!s.points.length) return "";
   const segment = (a: Point, b: Point) =>
@@ -190,6 +226,17 @@ export function resize(s: Shape, w: number, h: number): Shape {
     ...s,
     w,
     h,
+    ...(s.regions
+      ? {
+          regions: s.regions.map((p) =>
+            p.map((r) =>
+              r.map(
+                ([x, y]) => [(x * w) / s.w, (y * h) / s.h] as [number, number],
+              ),
+            ),
+          ),
+        }
+      : {}),
     points: s.points.map((p) => ({
       ...p,
       x: (p.x * w) / Math.max(1, s.w),
@@ -219,7 +266,16 @@ const str = (x: unknown, n = 10000): x is string =>
   typeof x === "string" && x.length <= n;
 const record = (x: unknown): x is Record<string, unknown> =>
   !!x && typeof x === "object" && !Array.isArray(x);
-const kinds = ["rect", "ellipse", "line", "polygon", "star", "path", "text"];
+const kinds = [
+  "rect",
+  "ellipse",
+  "line",
+  "polygon",
+  "star",
+  "path",
+  "text",
+  "image",
+];
 export function parseDocument(raw: string): Document {
   if (raw.length > 20_000_000) throw Error("Project size exceeds limit");
   const d: unknown = JSON.parse(raw);
@@ -305,6 +361,50 @@ export function parseDocument(raw: string): Document {
         )
       )
         throw Error("Invalid object");
+      if (
+        s.kind === "image" &&
+        (typeof s.imageData !== "string" ||
+          s.imageData.length > 5400000 ||
+          !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(
+            s.imageData,
+          ))
+      )
+        throw Error("Invalid embedded image");
+      if (s.brush !== undefined && !isBrushStroke(s.brush))
+        throw Error("Invalid brush stroke");
+      if (s.evenOdd !== undefined && typeof s.evenOdd !== "boolean")
+        throw Error("Invalid fill rule");
+      if (
+        s.groupPath !== undefined &&
+        (!Array.isArray(s.groupPath) ||
+          s.groupPath.length > 16 ||
+          s.groupPath.some(
+            (g) => !record(g) || !str(g.id, 200) || !str(g.name, 200),
+          ) ||
+          new Set(s.groupPath.map((g) => g.id)).size !== s.groupPath.length)
+      )
+        throw Error("Invalid group path");
+      if (s.regions !== undefined) {
+        if (!Array.isArray(s.regions) || s.regions.length > 1000)
+          throw Error("Invalid compound region");
+        let points = 0;
+        for (const poly of s.regions) {
+          if (!Array.isArray(poly) || !poly.length || poly.length > 1000)
+            throw Error("Invalid compound polygon");
+          for (const ring of poly) {
+            if (
+              !Array.isArray(ring) ||
+              ring.length < 4 ||
+              ring.some(
+                (p) => !Array.isArray(p) || p.length !== 2 || !p.every(num),
+              )
+            )
+              throw Error("Invalid compound ring");
+            points += ring.length;
+            if (points > 20000) throw Error("Compound path limit exceeded");
+          }
+        }
+      }
       const f = s.fill;
       if (
         !record(f) ||
@@ -338,7 +438,7 @@ export function parseDocument(raw: string): Document {
       !record(t) ||
       !str(t.objectId) ||
       !objects.has(t.objectId) ||
-      !["x", "y", "rotation", "opacity"].includes(String(t.property)) ||
+      !animatedProperties.includes(t.property as AnimatedProperty) ||
       !Array.isArray(t.keys) ||
       t.keys.length > 10000 ||
       t.keys.some(
@@ -348,11 +448,36 @@ export function parseDocument(raw: string): Document {
           k.time < 0 ||
           k.time > Number(d.duration) ||
           !num(k.value) ||
-          (t.property === "opacity" && (k.value < 0 || k.value > 1)),
+          (t.property === "opacity" && (k.value < 0 || k.value > 1)) ||
+          (["w", "h", "fontSize"].includes(String(t.property)) &&
+            k.value < 1) ||
+          (["radius", "strokeWidth"].includes(String(t.property)) &&
+            k.value < 0) ||
+          (k.easing !== undefined && !easings.includes(k.easing as Easing)) ||
+          (k.bezier !== undefined &&
+            (!Array.isArray(k.bezier) ||
+              k.bezier.length !== 4 ||
+              !k.bezier.every(num) ||
+              k.bezier.some((v) => v < 0 || v > 1))),
       )
     )
       throw Error("Invalid animation track");
   }
+  if (
+    d.markers !== undefined &&
+    (!Array.isArray(d.markers) ||
+      d.markers.length > 1000 ||
+      d.markers.some(
+        (m) =>
+          !record(m) ||
+          !str(m.id, 200) ||
+          !str(m.label, 200) ||
+          !num(m.time) ||
+          m.time < 0 ||
+          m.time > Number(d.duration),
+      ))
+  )
+    throw Error("Invalid timeline markers");
   return d as unknown as Document;
 }
 export function interpolated(s: Shape, tracks: Track[], time: number): Shape {
@@ -360,14 +485,22 @@ export function interpolated(s: Shape, tracks: Track[], time: number): Shape {
   for (const t of tracks.filter((t) => t.objectId === s.id)) {
     const keys = [...t.keys].sort((a, b) => a.time - b.time);
     if (!keys.length) continue;
-    const a = keys.findLast((k) => k.time <= time) ?? keys[0];
-    const b = keys.find((k) => k.time >= time) ?? keys[keys.length - 1];
-    out[t.property] =
+    const a = keys.findLast((k) => k.time <= time) ?? keys[0],
+      b = keys.find((k) => k.time >= time) ?? keys[keys.length - 1];
+    const value =
       a.time === b.time
         ? a.value
         : a.value +
           (b.value - a.value) *
-            clamp((time - a.time) / (b.time - a.time), 0, 1);
+            ease((time - a.time) / (b.time - a.time), a.easing, a.bezier);
+    out[t.property] = value;
+  }
+  if (!s.d && (out.w !== s.w || out.h !== s.h)) {
+    const scaled = resize(s, out.w, out.h);
+    out = { ...out, points: scaled.points, regions: scaled.regions };
+  } else if (s.d) {
+    out.w = s.w;
+    out.h = s.h;
   }
   return out;
 }
@@ -382,7 +515,12 @@ export function setKey(
   );
   const keys = [
     ...(old?.keys ?? []).filter((k) => k.time !== time),
-    { time, value: s[property] },
+    {
+      time,
+      value: s[property],
+      easing: old?.keys.find((k) => k.time === time)?.easing ?? "linear",
+      bezier: old?.keys.find((k) => k.time === time)?.bezier,
+    },
   ].sort((a, b) => a.time - b.time);
   return {
     ...d,
@@ -390,5 +528,32 @@ export function setKey(
       ...d.tracks.filter((t) => t !== old),
       { objectId: s.id, property, keys },
     ],
+  };
+}
+
+export function updateKey(
+  d: Document,
+  objectId: string,
+  property: AnimatedProperty,
+  originalTime: number,
+  key: Keyframe,
+): Document {
+  const time = clamp(Math.round(key.time * d.fps) / d.fps, 0, d.duration);
+  return {
+    ...d,
+    tracks: d.tracks.map((t) =>
+      t.objectId === objectId && t.property === property
+        ? {
+            ...t,
+            keys: [
+              ...t.keys.filter(
+                (k) =>
+                  k.time !== originalTime && Math.abs(k.time - time) > 1e-7,
+              ),
+              { ...key, time },
+            ].sort((a, b) => a.time - b.time),
+          }
+        : t,
+    ),
   };
 }

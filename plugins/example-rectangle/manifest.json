@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "org.svgstudio.example.rectangle",
+  "name": "Example rectangle",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "author": "SVG Studio contributors",
+  "description": "Proposes a simple editable rectangle. No document read or host access.",
+  "entry": "module.wasm",
+  "permissions": ["document.propose"]
+}

@@ -13,6 +13,14 @@ pub struct Document {
     pub duration: f64,
     pub fps: f64,
     pub tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markers: Option<Vec<Marker>>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Marker {
+    pub id: String,
+    pub time: f64,
+    pub label: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Artboard {
@@ -58,6 +66,7 @@ pub enum Kind {
     Star,
     Path,
     Text,
+    Image,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -82,14 +91,93 @@ pub struct Object {
     pub d: String,
     pub text: String,
     pub font_size: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regions: Option<Vec<Vec<Vec<[f64; 2]>>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_path: Option<Vec<GroupRef>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub even_odd: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brush: Option<BrushStroke>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_data: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BrushConfig {
+    pub name: String,
+    pub category: String,
+    pub tip: String,
+    pub size: f64,
+    pub opacity: f64,
+    pub spacing: f64,
+    pub aspect: f64,
+    pub angle: f64,
+    pub scatter: f64,
+    pub jitter: f64,
+    pub density: u32,
+    pub taper: f64,
+    pub pressure: f64,
+    pub smoothing: f64,
+    pub grain: f64,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BrushSample {
+    pub x: f64,
+    pub y: f64,
+    pub pressure: f64,
+    pub tilt: f64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BrushStroke {
+    pub config: BrushConfig,
+    pub samples: Vec<BrushSample>,
+    pub seed: u32,
+}
+fn brush_valid(b: &BrushStroke) -> bool {
+    let c = &b.config;
+    !c.name.is_empty()
+        && c.name.len() <= 320
+        && c.category.len() <= 320
+        && [
+            "round", "oval", "square", "diamond", "triangle", "star", "bristle",
+        ]
+        .contains(&c.tip.as_str())
+        && (1.0..=240.0).contains(&c.size)
+        && (0.01..=1.0).contains(&c.opacity)
+        && (0.05..=2.0).contains(&c.spacing)
+        && (0.05..=1.0).contains(&c.aspect)
+        && (-360.0..=360.0).contains(&c.angle)
+        && (0.0..=3.0).contains(&c.scatter)
+        && (0.0..=180.0).contains(&c.jitter)
+        && (1..=12).contains(&c.density)
+        && [c.taper, c.pressure, c.smoothing, c.grain]
+            .iter()
+            .all(|v| (0.0..=1.0).contains(v))
+        && (1..=5000).contains(&b.samples.len())
+        && b.samples.iter().all(|p| {
+            valid_num(p.x)
+                && valid_num(p.y)
+                && (0.0..=1.0).contains(&p.pressure)
+                && (-360.0..=360.0).contains(&p.tilt)
+        })
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct GroupRef {
+    pub id: String,
+    pub name: String,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 pub enum Property {
     X,
     Y,
+    W,
+    H,
     Rotation,
     Opacity,
+    StrokeWidth,
+    Radius,
+    FontSize,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -98,10 +186,14 @@ pub struct Track {
     pub property: Property,
     pub keys: Vec<Keyframe>,
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Keyframe {
     pub time: f64,
     pub value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub easing: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bezier: Option<[f64; 4]>,
 }
 
 fn valid_num(n: f64) -> bool {
@@ -200,6 +292,66 @@ impl Document {
                 {
                     return Err("Invalid object".into());
                 }
+                if s.kind == Kind::Image {
+                    let Some(data) = &s.image_data else {
+                        return Err("Missing embedded image".into());
+                    };
+                    let valid = data.len() <= 5_400_000
+                        && [
+                            "data:image/png;base64,",
+                            "data:image/jpeg;base64,",
+                            "data:image/webp;base64,",
+                            "data:image/gif;base64,",
+                        ]
+                        .iter()
+                        .any(|prefix| {
+                            data.strip_prefix(prefix).is_some_and(|body| {
+                                !body.is_empty()
+                                    && body.bytes().all(|b| {
+                                        b.is_ascii_alphanumeric()
+                                            || b == b'+'
+                                            || b == b'/'
+                                            || b == b'='
+                                    })
+                            })
+                        });
+                    if !valid {
+                        return Err("Invalid embedded image".into());
+                    }
+                }
+                if s.brush.as_ref().is_some_and(|b| !brush_valid(b)) {
+                    return Err("Invalid brush stroke".into());
+                }
+                if let Some(groups) = &s.group_path {
+                    let mut group_ids = HashSet::new();
+                    if groups.len() > 16
+                        || groups.iter().any(|g| {
+                            g.id.len() > 200 || g.name.len() > 200 || !group_ids.insert(&g.id)
+                        })
+                    {
+                        return Err("Invalid group path".into());
+                    }
+                }
+                if let Some(regions) = &s.regions {
+                    let mut points = 0;
+                    if regions.len() > 1000 {
+                        return Err("Invalid compound region".into());
+                    }
+                    for polygon in regions {
+                        if polygon.is_empty() || polygon.len() > 1000 {
+                            return Err("Invalid compound polygon".into());
+                        }
+                        for ring in polygon {
+                            points += ring.len();
+                            if ring.len() < 4
+                                || points > 20000
+                                || ring.iter().any(|p| !valid_num(p[0]) || !valid_num(p[1]))
+                            {
+                                return Err("Invalid compound ring".into());
+                            }
+                        }
+                    }
+                }
                 objects.insert(&s.id);
             }
         }
@@ -215,10 +367,41 @@ impl Document {
                         || k.time > self.duration
                         || !valid_num(k.value)
                         || (track.property == Property::Opacity && !(0.0..=1.0).contains(&k.value))
+                        || (matches!(
+                            track.property,
+                            Property::W | Property::H | Property::FontSize
+                        ) && k.value < 1.0)
+                        || (matches!(track.property, Property::Radius | Property::StrokeWidth)
+                            && k.value < 0.0)
+                        || k.easing.as_ref().is_some_and(|e| {
+                            ![
+                                "linear",
+                                "ease-in",
+                                "ease-out",
+                                "ease-in-out",
+                                "hold",
+                                "smooth",
+                                "custom",
+                            ]
+                            .contains(&e.as_str())
+                        })
+                        || k.bezier
+                            .as_ref()
+                            .is_some_and(|v| v.iter().any(|n| !(0.0..=1.0).contains(n)))
                 })
             {
                 return Err("Invalid track".into());
             }
+        }
+        if self.markers.as_ref().is_some_and(|ms| {
+            ms.len() > 1000
+                || ms.iter().any(|m| {
+                    m.id.len() > 200
+                        || m.label.len() > 800
+                        || !(0.0..=self.duration).contains(&m.time)
+                })
+        }) {
+            return Err("Invalid markers".into());
         }
         Ok(())
     }
@@ -226,6 +409,35 @@ impl Document {
         self.validate()?;
         serde_json::to_string_pretty(self).map_err(|e| e.to_string())
     }
+}
+pub fn ease_value(t: f64, easing: &str, custom: Option<[f64; 4]>) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t == 0.0 || t == 1.0 || easing == "linear" {
+        return t;
+    }
+    if easing == "hold" {
+        return 0.0;
+    }
+    let [x1, y1, x2, y2] = match easing {
+        "ease-in" => [0.42, 0.0, 1.0, 1.0],
+        "ease-out" => [0.0, 0.0, 0.58, 1.0],
+        "ease-in-out" => [0.42, 0.0, 0.58, 1.0],
+        "custom" => custom.unwrap_or([0.25, 0.1, 0.25, 1.0]),
+        _ => [0.25, 0.1, 0.25, 1.0],
+    };
+    let cubic = |u: f64, a: f64, b: f64| {
+        3.0 * (1.0 - u).powi(2) * u * a + 3.0 * (1.0 - u) * u * u * b + u.powi(3)
+    };
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if cubic(mid, x1, x2) < t {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    cubic((lo + hi) / 2.0, y1, y2)
 }
 pub fn interpolate(keys: &[Keyframe], time: f64) -> Option<f64> {
     let mut sorted = keys.to_vec();
@@ -241,7 +453,15 @@ pub fn interpolate(keys: &[Keyframe], time: f64) -> Option<f64> {
     if a.time == b.time {
         Some(a.value)
     } else {
-        Some(a.value + (b.value - a.value) * ((time - a.time) / (b.time - a.time)).clamp(0.0, 1.0))
+        Some(
+            a.value
+                + (b.value - a.value)
+                    * ease_value(
+                        ((time - a.time) / (b.time - a.time)).clamp(0.0, 1.0),
+                        a.easing.as_deref().unwrap_or("linear"),
+                        a.bezier,
+                    ),
+        )
     }
 }
 
@@ -254,10 +474,14 @@ mod tests {
             Keyframe {
                 time: 2.0,
                 value: 40.0,
+                easing: None,
+                bezier: None,
             },
             Keyframe {
                 time: 0.0,
                 value: 0.0,
+                easing: None,
+                bezier: None,
             },
         ];
         assert_eq!(interpolate(&keys, 1.0), Some(20.0));
